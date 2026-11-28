@@ -88,6 +88,8 @@ pub struct Data {
     pub last_discarded: Option<WpPresentationFeedback>,
     pub last_presented: Option<WpPresentationFeedback>,
     pub keys: Vec<Key>,
+    pub last_enter_keys: Option<Vec<u8>>,
+    pub depressed_modifiers: Option<u32>,
     /// Surfaces that received an enter without a subsequent leave.
     surfaces_on_output: HashSet<WlSurface>,
     syncs: u32,
@@ -538,7 +540,13 @@ impl Dispatch<WlKeyboard, ()> for Data {
     ) {
         match event {
             wl_keyboard::Event::Keymap { .. } => state.keys.push(Key::Keymap),
-            wl_keyboard::Event::Enter { .. } => state.keys.push(Key::Enter),
+            wl_keyboard::Event::Enter { keys, .. } => {
+                state.keys.push(Key::Enter);
+                state.last_enter_keys = Some(keys);
+            }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+                state.depressed_modifiers = Some(mods_depressed);
+            }
             wl_keyboard::Event::Leave { .. } => state.keys.push(Key::Leave),
             wl_keyboard::Event::Key {
                 key,

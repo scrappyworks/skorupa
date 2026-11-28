@@ -1643,6 +1643,56 @@ fn req_lock_011_pending_cover_precedes_ordinary_wayland_dispatch() {
 }
 
 #[test]
+fn req_lock_003_restored_keyboard_focus_starts_without_held_keys_or_modifiers() {
+    const XKB_LEFT_SHIFT: u32 = 50;
+    const XKB_A: u32 = 38;
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let now = lock_clocks(fixture.now);
+    fixture.compositor.key_at(XKB_LEFT_SHIFT, true, now);
+    let _window = fixture.map(&mut client, RED);
+    // An ordinary focus enter announces the held Shift in both Wayland messages.
+    let evdev_shift = (XKB_LEFT_SHIFT - 8).to_ne_bytes();
+    assert_eq!(
+        client.data.last_enter_keys.take().as_deref(),
+        Some(evdev_shift.as_slice())
+    );
+    assert_ne!(client.data.depressed_modifiers.take().unwrap(), 0);
+    client.data.keys.clear();
+
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let mut session = [0; protocol::SessionId::MAX_LEN];
+    session[0] = b'1';
+    fixture
+        .compositor
+        .enable_session_lock(
+            lock::Config {
+                instance: lock::InstanceId([1; 16]),
+                session: lock::SessionId(session),
+                jump_threshold: Duration::from_secs(1),
+            },
+            now,
+            socket,
+        )
+        .unwrap();
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    let now = lock_clocks(fixture.now);
+    fixture.compositor.key_at(XKB_A, true, now);
+    fixture.sync(&mut client);
+    assert_eq!(client.data.keys, [Key::Leave]);
+    assert_eq!(client.data.depressed_modifiers, None);
+
+    let token = fixture.compositor.sleep_hold_token().unwrap();
+    assert!(fixture.compositor.end_sleep_hold(now, token));
+    let challenge = open_attempt(&mut fixture, &mut peer);
+    send_verdict(&mut peer, challenge);
+    fixture.sync(&mut client);
+    assert_eq!(client.data.keys, [Key::Leave, Key::Enter]);
+    assert_eq!(client.data.last_enter_keys.as_deref(), Some([].as_slice()));
+    assert_eq!(client.data.depressed_modifiers, Some(0));
+}
+
+#[test]
 fn req_auth_001_only_a_current_private_verdict_restores_the_session() {
     let mut fixture = Fixture::new(config());
     let (socket, mut peer) = UnixStream::pair().unwrap();
