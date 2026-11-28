@@ -1,7 +1,9 @@
 //! REQ-OPS-016: export only designated, static callsite metadata. Fields on
 //! an event or its enclosing spans can contain untrusted or sensitive data.
 
-use std::io::{self, Write};
+use smithay::reexports::rustix::fs::{Mode, OFlags, open};
+use smithay::reexports::rustix::io::write;
+use std::io::{self, IsTerminal};
 use std::os::unix::net::UnixDatagram;
 use tracing::{Event, Level, Metadata, Subscriber, span};
 
@@ -43,7 +45,14 @@ impl Subscriber for Journal {
                 Err(_) => {}
             }
         }
-        let _ = writeln!(io::stderr().lock(), "skorupa-compositor: {message}");
+        // A terminal can stall under flow control. Reopen it independently so
+        // the nonblocking flag never changes the process's inherited stderr.
+        let flags = OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+        if io::stderr().is_terminal()
+            && let Ok(tty) = open("/proc/self/fd/2", flags, Mode::empty())
+        {
+            let _ = write(tty, format!("skorupa-compositor: {message}\n").as_bytes());
+        }
     }
 
     fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
