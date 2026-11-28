@@ -1688,6 +1688,7 @@ fn req_auth_001_only_a_current_private_verdict_restores_the_session() {
         .key_at(38, false, lock_clocks(fixture.now));
     fixture.sync(&mut client);
     assert_eq!(client.data.keys, [Key::Keymap]);
+    assert!(!client.data.configures.last().unwrap().activated());
 
     send_verdict(&mut peer, challenge);
     fixture.advance_to(fixture.now + HZ_60);
@@ -1695,6 +1696,7 @@ fn req_auth_001_only_a_current_private_verdict_restores_the_session() {
     assert_eq!(fixture.color(), RED);
     fixture.sync(&mut client);
     assert_eq!(client.data.keys, [Key::Keymap, Key::Enter]);
+    assert!(client.data.configures.last().unwrap().activated());
 
     fixture.compositor.request_lock(lock_clocks(fixture.now));
     fixture.advance_to(fixture.now + 2 * HZ_60);
@@ -1710,6 +1712,7 @@ fn req_auth_001_only_a_current_private_verdict_restores_the_session() {
     client.read();
     assert_eq!(fixture.compositor.session_phase(), Some(Phase::Locked));
     assert_eq!(fixture.color(), 0xff00_0000);
+    assert!(!client.data.configures.last().unwrap().activated());
     assert_eq!(client.data.frames.len(), frames);
     assert_eq!(client.data.presented.len(), presentations);
 

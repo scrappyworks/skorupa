@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use skorupa_compositor_core::frame_clock::FramePacer;
-use skorupa_compositor_core::layout::{Effect, Event, MAX_APP_ID_LEN};
+use skorupa_compositor_core::layout::{Configure, Effect, Event, MAX_APP_ID_LEN};
 use smithay::backend::input::{InputTime, KeyState};
 use smithay::backend::renderer::utils::{
     RendererSurfaceStateUserData, on_commit_buffer_handler, with_renderer_surface_state,
@@ -276,7 +276,16 @@ impl State {
             return;
         }
         self.session_visible = visible;
-        self.arrange();
+        // Visibility masks activation independently of reducer events. Only
+        // the layout's focused window can change activation here.
+        let focus = self.layout.focus();
+        if let Some(id) = focus
+            && let Some(index) = self.window_index(id)
+        {
+            self.configure_window(index, self.layout.configure(id));
+        }
+        self.configure_unmapped();
+        self.set_keyboard_focus(focus);
         if !visible {
             self.fence_frame_feedback(now);
             // The app already got wl_keyboard.leave. Clear held keys before
@@ -326,55 +335,54 @@ impl State {
             .then(|| self.output_size())
     }
 
-    /// Applies what the layout says: sizes and states to the clients, the
-    /// keyboard to the focused window.
-    fn arrange(&mut self) {
-        self.placements = self.layout.placements();
-        let focus = if self.session_visible {
-            self.layout.focus()
-        } else {
-            None
-        };
+    fn window_index(&self, id: WindowId) -> Option<usize> {
+        // Roles are appended with monotonically increasing IDs and removed in order.
+        self.windows.binary_search_by_key(&id, |w| w.id).ok()
+    }
 
+    fn configure_window(&mut self, index: usize, configured: Option<Configure>) {
+        let size = configured.map_or_else(
+            || self.initial_size(&self.windows[index].toplevel),
+            |configured| configured.size.map(|size| (size.w, size.h).into()),
+        );
+        let window = &mut self.windows[index];
+        window.dialog = configured.is_some_and(|configured| configured.size.is_none());
+        window.set_size(size);
+        window.toplevel.with_pending_state(|state| {
+            if configured.is_some_and(|configured| configured.fullscreen) {
+                state.states.set(xdg_toplevel::State::Fullscreen);
+            } else {
+                state.states.unset(xdg_toplevel::State::Fullscreen);
+            }
+            if self.session_visible && configured.is_some_and(|configured| configured.activated) {
+                state.states.set(xdg_toplevel::State::Activated);
+            } else {
+                state.states.unset(xdg_toplevel::State::Activated);
+            }
+        });
+        admission::send_layout_configure(&window.toplevel);
+    }
+
+    fn configure_unmapped(&mut self) {
+        // Roles without a buffer are outside the reducer. Their proposed size
+        // can still change, for example when their mapped parent disappears.
         for index in 0..self.windows.len() {
-            let window = &self.windows[index];
-            let configured = self.layout.configure(window.id);
-            let size = configured.map_or_else(
-                || self.initial_size(&window.toplevel),
-                |configured| configured.size.map(|size| (size.w, size.h).into()),
-            );
-            let window = &mut self.windows[index];
-            window.dialog = configured.is_some_and(|configured| configured.size.is_none());
-            window.set_size(size);
-            window.toplevel.with_pending_state(|state| {
-                if configured.is_some_and(|configured| configured.fullscreen) {
-                    state.states.set(xdg_toplevel::State::Fullscreen);
-                } else {
-                    state.states.unset(xdg_toplevel::State::Fullscreen);
-                }
-                if self.session_visible && configured.is_some_and(|configured| configured.activated)
-                {
-                    state.states.set(xdg_toplevel::State::Activated);
-                } else {
-                    state.states.unset(xdg_toplevel::State::Activated);
-                }
-            });
-            admission::send_layout_configure(&window.toplevel);
+            if !self.windows[index].mapped {
+                self.configure_window(index, None);
+            }
         }
+    }
 
+    fn set_keyboard_focus(&mut self, focus: Option<WindowId>) {
+        let focus = focus.filter(|_| self.session_visible);
         if focus != self.focus {
             self.focus = focus;
-            let surface = self
-                .windows
-                .iter()
-                .find(|window| Some(window.id) == focus)
-                .map(|window| window.toplevel.wl_surface().clone());
+            let surface = focus
+                .and_then(|id| self.window_index(id))
+                .map(|index| self.windows[index].toplevel.wl_surface().clone());
             if let Some(keyboard) = self.seat.get_keyboard() {
                 keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
             }
-        }
-        if self.session_visible {
-            self.queue_redraw();
         }
     }
 
@@ -438,14 +446,28 @@ impl State {
     }
 
     fn layout_event(&mut self, event: Event) {
-        for effect in self.layout.handle(event) {
-            if let Effect::Close(id) = effect
-                && let Some(window) = self.windows.iter().find(|window| window.id == id)
-            {
-                window.toplevel.send_close();
+        let effects = self.layout.handle(event);
+        self.configure_unmapped();
+        for effect in effects {
+            match effect {
+                Effect::Configure(id, configure) => {
+                    if let Some(index) = self.window_index(id) {
+                        self.configure_window(index, Some(configure));
+                    }
+                }
+                Effect::Focus(focus) => self.set_keyboard_focus(focus),
+                Effect::Close(id) => {
+                    if let Some(index) = self.window_index(id) {
+                        self.windows[index].toplevel.send_close();
+                    }
+                }
+                Effect::Workspaces => {}
             }
         }
-        self.arrange();
+        self.placements = self.layout.placements();
+        if self.session_visible {
+            self.queue_redraw();
+        }
     }
 
     fn buffer_size_error(&self, size: Size<i32, Buffer>, scale: i32) -> Option<String> {
