@@ -317,7 +317,7 @@ impl State {
         if self.timers.cover.blank_due(now, waiting_for_cover) {
             match backend.blank() {
                 Ok(()) => {
-                    self.reset_frame_clock();
+                    self.reset_frame_clock(now);
                     self.lock_event(LockEvent::OutputOff);
                 }
                 Err(err) => warn!(%err, "could not blank the uncovered DRM output"),
@@ -392,19 +392,10 @@ impl State {
                     sequence,
                     ..
                 } => {
-                    if let Some(mut feedback) = self.pending_feedback.take() {
-                        if !self.session_visible() {
-                            feedback.discarded();
-                            continue;
-                        }
-                        // The presentation protocol carries the interval in u32 nanoseconds.
-                        let refresh = refresh
-                            .filter(|interval| u32::try_from(interval.as_nanos()).is_ok())
-                            .map_or(Refresh::Unknown, Refresh::Fixed);
-                        // DRM_CAP_TIMESTAMP_MONOTONIC identifies the clock domain.
-                        // KMS events carry no hardware-measurement or vblank provenance.
-                        let flags = wp_presentation_feedback::Kind::empty();
-                        feedback.presented::<_, Monotonic>(time, refresh, sequence, flags);
+                    if self.session_visible() {
+                        self.send_presentation_feedback(time, refresh, sequence);
+                    } else {
+                        self.discard_pending_feedback();
                     }
                 }
                 Effect::FlipTimedOut => {
@@ -548,20 +539,20 @@ impl State {
         );
     }
 
-    pub(crate) fn pause_drm(&mut self) {
+    pub(crate) fn pause_drm(&mut self, now: Duration) {
         if let Backend::Drm(backend) = &mut self.backend {
             backend.pause();
             // Losing the seat invalidates a pending flip as lock evidence.
             // The kernel has not confirmed the output is off.
             self.lock_event(LockEvent::OutputUnavailable);
-            self.reset_frame_clock();
+            self.reset_frame_clock(now);
         }
     }
 
-    fn reset_frame_clock(&mut self) {
+    pub(super) fn reset_frame_clock(&mut self, now: Duration) {
+        self.retire_pending_feedback(now);
         self.pacer.reset();
         self.timers = Timers::default();
-        self.discard_pending_feedback();
     }
 
     pub(crate) fn wake_drm(&mut self, now: Duration) {
@@ -586,12 +577,37 @@ impl State {
         }
     }
 
-    pub(crate) fn fence_frame_feedback(&mut self) {
+    pub(crate) fn fence_frame_feedback(&mut self, now: Duration) {
         if let Backend::Drm(backend) = &mut self.backend {
             backend.discard_prepared();
         }
         self.timers.fallback = None;
-        self.discard_pending_feedback();
+        self.retire_pending_feedback(now);
+    }
+
+    fn retire_pending_feedback(&mut self, now: Duration) {
+        if let Some((time, sequence)) = self.pacer.completed_presentation(now) {
+            self.send_presentation_feedback(time, self.pacer.refresh_interval(), sequence);
+        } else {
+            self.discard_pending_feedback();
+        }
+    }
+
+    fn send_presentation_feedback(
+        &mut self,
+        time: Duration,
+        refresh: Option<Duration>,
+        sequence: u64,
+    ) {
+        if let Some(mut feedback) = self.pending_feedback.take() {
+            // The presentation protocol carries the interval in u32 nanoseconds.
+            let refresh = refresh
+                .filter(|interval| u32::try_from(interval.as_nanos()).is_ok())
+                .map_or(Refresh::Unknown, Refresh::Fixed);
+            // KMS timestamps identify a clock domain, not hardware provenance.
+            let flags = wp_presentation_feedback::Kind::empty();
+            feedback.presented::<_, Monotonic>(time, refresh, sequence, flags);
+        }
     }
 
     fn discard_pending_feedback(&mut self) {
@@ -725,7 +741,7 @@ mod tests {
         compositor.dispatch(now).unwrap();
         let previous = compositor.state.pacer.frame_callback_sequence();
         assert_eq!(previous, 1);
-        compositor.state.reset_frame_clock();
+        compositor.state.reset_frame_clock(now);
 
         // The surfaces still carry the previous cycle when the seat returns.
         let mut pacer = compositor.state.pacer.clone();
@@ -744,6 +760,49 @@ mod tests {
     }
 
     #[test]
+    fn req_perf_015_software_feedback_on_reset_uses_the_elapsed_presentation_deadline() {
+        use crate::test_support::{connect, exchange};
+        use wayland_client::protocol::wl_shm::Format;
+
+        let first = Duration::from_secs(1);
+        let due = first + Duration::from_millis(10);
+        for retired in [
+            due.saturating_sub(Duration::from_nanos(1)),
+            due,
+            due + Duration::from_millis(5),
+        ] {
+            let mut compositor = crate::Compositor::new(crate::Config {
+                output_size: (4, 4),
+                refresh_mhz: 100_000,
+                ..crate::Config::default()
+            })
+            .unwrap();
+            let mut client = connect(&mut compositor);
+            let window = client.create_window();
+            exchange(&mut compositor, &mut client);
+
+            for (at, color) in [
+                (first, 0xffff_0000),
+                (first + Duration::from_millis(1), 0xff00_ff00),
+            ] {
+                let buffer = client.buffer(4, 4, Format::Xrgb8888, color);
+                client.commit(&window, Some(&buffer));
+                client.flush();
+                compositor.dispatch(at).unwrap();
+                client.read();
+            }
+            assert_eq!(client.data.presented.len(), 1);
+            compositor.state.reset_frame_clock(retired);
+            exchange(&mut compositor, &mut client);
+            assert_eq!(client.data.discarded, u32::from(retired < due));
+            assert_eq!(
+                client.data.presented.get(1).map(|p| p.time),
+                (retired >= due).then_some(due)
+            );
+        }
+    }
+
+    #[test]
     fn req_perf_003_reset_keeps_the_exact_mode_interval() {
         let mut compositor = crate::Compositor::new(crate::Config {
             refresh_mhz: 59_940,
@@ -756,7 +815,7 @@ mod tests {
             interval,
             compositor.state.config.flip_timeout,
         );
-        compositor.state.reset_frame_clock();
+        compositor.state.reset_frame_clock(Duration::ZERO);
         assert_eq!(compositor.state.pacer.refresh_interval(), interval);
     }
 

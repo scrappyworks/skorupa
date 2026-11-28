@@ -270,14 +270,14 @@ impl State {
 
     /// REQ-LOCK-003, REQ-LOCK-019: fence client focus and frame delivery before
     /// processing the next input event or rendering the protected cover.
-    pub(crate) fn set_session_visible(&mut self, visible: bool) {
+    pub(crate) fn set_session_visible(&mut self, visible: bool, now: Duration) {
         if self.session_visible == visible {
             return;
         }
         self.session_visible = visible;
         self.arrange();
         if !visible {
-            self.fence_frame_feedback();
+            self.fence_frame_feedback(now);
             // The app already got wl_keyboard.leave. Clear held keys before
             // any client regains focus.
             if let Some(keyboard) = self.seat.get_keyboard() {
@@ -812,12 +812,12 @@ mod tests {
         state.key(XKB_LEFT_SHIFT, true, now);
         assert!(keyboard.modifier_state().shift);
 
-        state.set_session_visible(false);
+        state.set_session_visible(false, now);
         assert!(keyboard.pressed_keys().is_empty());
         state.key(XKB_LEFT_SHIFT, false, now);
         state.key(XKB_LEFT_ALT, true, now);
 
-        state.set_session_visible(true);
+        state.set_session_visible(true, now);
         assert!(keyboard.pressed_keys().is_empty());
         assert!(!keyboard.modifier_state().shift);
         assert!(!keyboard.modifier_state().alt);

@@ -585,11 +585,12 @@ impl Devices {
 
         handle.insert_source(session, move |event, (), compositor| {
             let state: &mut State = &mut compositor.state;
-            state.lock_clock(read_lock_clocks());
+            let now = read_lock_clocks();
+            state.lock_clock(now);
             match event {
                 SessionEvent::PauseSession => {
                     input.suspend();
-                    state.pause_drm();
+                    state.pause_drm(now.monotonic);
                 }
                 SessionEvent::ActivateSession => {
                     if let Err(err) = input.resume() {

@@ -250,7 +250,20 @@ fn req_api_001_output_membership_follows_the_prepared_frame_across_a_fence() {
 }
 
 #[test]
-fn req_perf_015_commit_during_fence_wait_keeps_feedback_for_its_own_frame() {
+fn req_perf_015_reset_preserves_confirmed_feedback_after_a_fence_wait() {
+    check_feedback_after_completed_flip(|state| {
+        state.reset_frame_clock(Duration::from_millis(1002));
+    });
+}
+
+#[test]
+fn req_perf_015_lock_preserves_feedback_confirmed_before_covering_the_session() {
+    check_feedback_after_completed_flip(|state| {
+        state.set_session_visible(false, Duration::from_millis(1002));
+    });
+}
+
+fn check_feedback_after_completed_flip(retire: fn(&mut State)) {
     use std::time::Duration;
     use wayland_client::protocol::wl_shm;
 
@@ -294,13 +307,15 @@ fn req_perf_015_commit_during_fence_wait_keeps_feedback_for_its_own_frame() {
     assert_eq!(client.data.presented.len(), 1);
 
     let second = render_session(&mut compositor.state);
-    let second_stamp = Duration::from_millis(1999);
+    // KMS has already shown this frame but the pacer holds its feedback.
+    let second_stamp = first_stamp + Duration::from_millis(1);
     present_session_frame(
         &mut compositor.state,
         second,
         second_stamp,
         vblank.observe(Some(0)),
     );
+    retire(&mut compositor.state);
     exchange(&mut compositor, &mut client);
     assert_eq!(
         client
