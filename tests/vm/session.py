@@ -1,5 +1,6 @@
 """REQ-LAYOUT-003/006 and REQ-INPUT-002 on a real guest seat and KMS output."""
 
+import json
 from datetime import timedelta
 
 from PIL import Image
@@ -11,6 +12,25 @@ user = f"runuser -u alice -- env XDG_RUNTIME_DIR={runtime_dir}"
 wayland = f"{user} WAYLAND_DISPLAY=wayland-1"
 machine.wait_for_file(f"{runtime_dir}/wayland-1")
 machine.succeed(f"{wayland} wayland-info")
+
+# REQ-OPS-016: sample the real process under journald, including its trusted
+# unit attribution. The invalid XKB layout may appear in libxkbcommon's
+# own diagnostics, but never in the compositor's structured record.
+machine.succeed(
+    f"{user} systemd-run --user --unit=keymap-warning -E XKB_DEFAULT_LAYOUT=canary_missing_layout "
+    "skorupa-compositor --headless"
+)
+warning = machine.wait_until_succeeds(
+    "journalctl -b --no-pager -n 1 -o json _SYSTEMD_USER_UNIT=keymap-warning.service "
+    "SKORUPA_EVENT=keymap_unavailable | grep .",
+    timeout=timedelta(seconds=10),
+)
+record = json.loads(warning)
+assert record["PRIORITY"] == "4"
+assert record["SYSLOG_IDENTIFIER"] == "skorupa-compositor"
+assert record["MESSAGE"] == "no keyboard: the default keymap did not compile"
+assert "canary_missing_layout" not in warning
+machine.succeed(f"{user} systemctl --user stop keymap-warning")
 
 
 def start_client(number: int) -> None:

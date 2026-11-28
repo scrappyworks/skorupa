@@ -3,6 +3,11 @@
 //! Listens on the next free `wayland-N` socket in `XDG_RUNTIME_DIR`, prints
 //! that name on standard output, and runs until it is killed.
 
+#[macro_use]
+mod operational;
+
+mod journal;
+
 use std::convert::Infallible;
 use std::error::Error;
 use std::ffi::OsString;
@@ -35,6 +40,7 @@ fn drm_requested(mut args: impl Iterator<Item = OsString>) -> Result<bool, &'sta
 }
 
 fn run() -> Result<Infallible, Box<dyn Error>> {
+    tracing::subscriber::set_global_default(journal::Journal::new())?;
     let drm = drm_requested(std::env::args_os().skip(1))?;
     let mut event_loop: EventLoop<Compositor> = EventLoop::try_new()?;
     let mut compositor = if drm {
@@ -49,7 +55,7 @@ fn run() -> Result<Infallible, Box<dyn Error>> {
         .handle()
         .insert_source(listener, |stream, (), compositor| {
             if let Err(err) = compositor.add_client(stream) {
-                tracing::warn!(%err, "could not take a new client");
+                operational_warning!("client_accept_failed", "could not take a new client", %err);
             }
         })?;
 
