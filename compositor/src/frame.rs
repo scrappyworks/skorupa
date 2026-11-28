@@ -15,32 +15,25 @@ use std::time::Duration;
 
 use skorupa_compositor_core::frame_clock::{Effect, Event, RedrawState, RenderOutcome, Timer};
 use skorupa_compositor_core::lock::{Clocks, Content, Event as LockEvent};
-use smithay::backend::renderer::element::surface::{
-    WaylandSurfaceRenderElement, render_elements_from_surface_tree,
-};
+use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::{
     Element, Kind, RenderElementStates, default_primary_scanout_output_compare,
 };
-use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
 use smithay::backend::renderer::{Color32F, ImportAll, Renderer};
 use smithay::desktop::utils::{
-    OutputPresentationFeedback, send_frames_surface_tree, surface_primary_scanout_output,
+    OutputPresentationFeedback, surface_primary_scanout_output,
     take_presentation_feedback_surface_tree, update_surface_primary_scanout_output,
     with_surfaces_surface_tree,
 };
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Monotonic, Point, Rectangle};
-use smithay::wayland::compositor::{
-    SurfaceAttributes, SurfaceData, TraversalAction, with_surface_tree_downward,
-};
+use smithay::wayland::compositor::SurfaceAttributes;
 use smithay::wayland::presentation::Refresh;
-use tracing::warn;
 
 use crate::drm::DrmFlip;
 use crate::layout::WindowId;
-use crate::state::{Backend, State, Window};
+use crate::state::{Backend, State, Window, subsurface_tree};
 
 /// Shown where no window is.
 pub(crate) const BACKGROUND: Color32F = Color32F::new(0.1, 0.1, 0.1, 1.0);
@@ -84,14 +77,22 @@ where
         } else {
             rect.loc - geometry.loc
         };
-        elements.extend(render_elements_from_surface_tree(
-            renderer,
-            surface,
-            origin.to_physical(1),
-            1.0,
-            1.0,
-            Kind::Unspecified,
-        ));
+        subsurface_tree::visit(surface, origin.to_f64(), &mut |surface, states, bounds| {
+            match WaylandSurfaceRenderElement::from_surface(
+                renderer,
+                surface,
+                states,
+                bounds.loc.to_physical(1.0),
+                1.0,
+                Kind::Unspecified,
+            ) {
+                Ok(Some(element)) => elements.push(element),
+                Ok(None) => {}
+                Err(_) => {
+                    tracing::event!(name: "failed to import a surface", target: "skorupa.ops.surface_import_failed", tracing::Level::WARN, {});
+                }
+            }
+        });
     }
     // DRM can mark every element below an opaque fullscreen buffer as skipped,
     // even one outside the output. Keep the render states tied to this viewport.
@@ -251,9 +252,11 @@ impl Timers {
     }
 }
 
-/// The refresh cycle in which the surface last got a frame callback.
 #[derive(Default)]
-struct LastFrameCallback(Cell<Option<u32>>);
+struct LastFrameCallback {
+    sequence: Cell<Option<u32>>,
+    time: Cell<Option<Duration>>,
+}
 
 impl State {
     pub(crate) fn arm_cover_deadline(&mut self, now: Duration) {
@@ -298,7 +301,7 @@ impl State {
         }
         if self.timers.fallback.is_some_and(|at| at <= now) {
             self.timers.fallback = None;
-            self.send_overdue_frame_callbacks(now);
+            self.send_frame_callbacks(now, None);
         }
         self.pace(now, Event::Redraw { now }, sample);
     }
@@ -320,7 +323,9 @@ impl State {
                     self.reset_frame_clock(now);
                     self.lock_event(LockEvent::OutputOff);
                 }
-                Err(err) => warn!(%err, "could not blank the uncovered DRM output"),
+                Err(err) => {
+                    operational_warning!("drm_blank_failed", "could not blank the uncovered DRM output", %err);
+                }
             }
         }
     }
@@ -385,7 +390,9 @@ impl State {
                 }
                 Effect::ArmTimer { timer, at } => *self.timers.slot(timer) = Some(at),
                 Effect::CancelTimer(timer) => *self.timers.slot(timer) = None,
-                Effect::SendFrameCallbacks { sequence } => self.send_frame_callbacks(now, sequence),
+                Effect::SendFrameCallbacks { sequence } => {
+                    self.send_frame_callbacks(now, Some(sequence));
+                }
                 Effect::Presented {
                     time,
                     refresh,
@@ -399,14 +406,19 @@ impl State {
                     }
                 }
                 Effect::FlipTimedOut => {
-                    warn!("flip did not complete; the frame counts as lost");
+                    operational_warning!(
+                        "flip_timed_out",
+                        "flip did not complete; the frame counts as lost"
+                    );
                     self.discard_pending_feedback();
                     if let Backend::Drm(backend) = &mut self.backend {
                         backend.expire_flip();
                     }
                     self.lock_event(LockEvent::FlipFailed);
                 }
-                Effect::Anomaly(anomaly) => warn!(?anomaly, "frame pacer anomaly"),
+                Effect::Anomaly(anomaly) => {
+                    operational_warning!("frame_pacer_anomaly", "frame pacer anomaly", ?anomaly);
+                }
             }
         }
     }
@@ -442,7 +454,7 @@ impl State {
                 Ok(crate::drm::PreparedState::Waiting) => return (RenderOutcome::NoDamage, true),
                 Ok(crate::drm::PreparedState::Stalled) => return (RenderOutcome::Skipped, false),
                 Err(err) => {
-                    warn!(%err, "preparing the DRM frame failed");
+                    operational_warning!("drm_prepare_failed", "preparing the DRM frame failed", %err);
                     return (RenderOutcome::Failed, false);
                 }
             }
@@ -491,7 +503,7 @@ impl State {
                 }
             }
             Err(failure) => {
-                warn!(err = %failure.cause, "rendering the frame failed");
+                operational_warning!("frame_render_failed", "rendering the frame failed", err = %failure.cause);
                 (RenderOutcome::Failed, failure.redraw_needed)
             }
         }
@@ -574,7 +586,9 @@ impl State {
                     self.lock_event(LockEvent::OutputOn);
                     self.queue_redraw();
                 }
-                Err(err) => warn!(%err, "could not activate the DRM output"),
+                Err(err) => {
+                    operational_warning!("drm_activate_failed", "could not activate the DRM output", %err);
+                }
             }
         }
     }
@@ -642,91 +656,44 @@ impl State {
         }
     }
 
-    fn send_frame_callbacks(&mut self, now: Duration, sequence: u32) {
+    /// A submitted frame wakes visible surfaces once per refresh cycle. The
+    /// fallback timer wakes other mapped surfaces at most about once a second.
+    fn send_frame_callbacks(&mut self, now: Duration, sequence: Option<u32>) {
         if !self.session_visible() {
             return;
         }
-        let output = &self.output;
-        let should_send = |surface: &WlSurface, states: &SurfaceData| -> Option<Output> {
-            // Only a surface that the last frame showed.
-            if surface_primary_scanout_output(surface, states).as_ref() != Some(output) {
-                return None;
-            }
-            // If we already sent a frame callback to this surface this output
-            // refresh cycle, don't send one again to prevent empty-damage
-            // commit busy loops.
-            let last = states.data_map.get_or_insert(LastFrameCallback::default);
-            if last.0.replace(Some(sequence)) == Some(sequence) {
-                return None;
-            }
-            Some(output.clone())
-        };
+        // wl_callback.done carries milliseconds in an unsigned 32-bit field.
+        #[allow(clippy::cast_possible_truncation)]
+        let millis = now.as_millis() as u32;
+        let mut waiting = false;
         for window in &self.windows {
-            send_frames_surface_tree(
+            subsurface_tree::visit(
                 window.toplevel.wl_surface(),
-                output,
-                now,
-                Some(FRAME_CALLBACK_THROTTLE),
-                should_send,
-            );
-        }
-        self.arm_fallback(now);
-    }
-
-    /// The fallback for surfaces that no frame shows: they get a callback
-    /// about once a second, so that their clients neither stall nor spin.
-    fn send_overdue_frame_callbacks(&mut self, now: Duration) {
-        if !self.session_visible() {
-            return;
-        }
-        for window in &self.windows {
-            send_frames_surface_tree(
-                window.toplevel.wl_surface(),
-                &self.output,
-                now,
-                Some(FRAME_CALLBACK_THROTTLE),
-                |_, _| None,
-            );
-        }
-        self.arm_fallback(now);
-    }
-
-    /// Keeps the fallback timer running only while some surface still waits
-    /// for a frame callback, so that an idle compositor does not wake up.
-    fn arm_fallback(&mut self, now: Duration) {
-        if self.timers.fallback.is_some() {
-            return;
-        }
-        let waiting = self.windows.iter().any(|window| {
-            let mut waiting = false;
-            with_surface_tree_downward(
-                window.toplevel.wl_surface(),
-                (),
-                |_, states, &()| {
-                    // Frame delivery skips a bufferless surface and all its descendants.
-                    let mapped = states
-                        .data_map
-                        .get::<RendererSurfaceStateUserData>()
-                        .is_some_and(|state| {
-                            state.lock().is_ok_and(|state| state.view().is_some())
-                        });
-                    if !mapped {
-                        return TraversalAction::SkipChildren;
-                    }
+                (0.0, 0.0).into(),
+                &mut |surface, states, _| {
+                    let last = states.data_map.get_or_insert(LastFrameCallback::default);
+                    let visible = sequence.is_some()
+                        && surface_primary_scanout_output(surface, states).as_ref()
+                            == Some(&self.output)
+                        && last.sequence.replace(sequence) != sequence;
+                    let overdue = last
+                        .time
+                        .get()
+                        .is_none_or(|time| now.saturating_sub(time) > FRAME_CALLBACK_THROTTLE);
                     let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-                    if attributes.current().frame_callbacks.is_empty() {
-                        TraversalAction::DoChildren(())
+                    let callbacks = &mut attributes.current().frame_callbacks;
+                    if visible || overdue {
+                        last.time.set(Some(now));
+                        for callback in callbacks.drain(..) {
+                            callback.done(millis);
+                        }
                     } else {
-                        waiting = true;
-                        TraversalAction::Break
+                        waiting |= !callbacks.is_empty();
                     }
                 },
-                |_, _, &()| {},
-                |_, _, &()| true,
             );
-            waiting
-        });
-        if waiting {
+        }
+        if waiting && self.timers.fallback.is_none() {
             self.timers.fallback = Some(now.saturating_add(FRAME_CALLBACK_FALLBACK));
         }
     }

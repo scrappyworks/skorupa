@@ -1,5 +1,8 @@
 //! Wayland compositor for one screen, backed by DRM/KMS or an in-memory Pixman output.
 
+#[macro_use]
+mod operational;
+
 mod drm;
 mod frame;
 pub mod headless;

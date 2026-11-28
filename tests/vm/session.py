@@ -1,5 +1,6 @@
 """REQ-LAYOUT-003/006 and REQ-INPUT-002 on a real guest seat and KMS output."""
 
+import json
 from datetime import timedelta
 
 from PIL import Image
@@ -11,6 +12,25 @@ user = f"runuser -u alice -- env XDG_RUNTIME_DIR={runtime_dir}"
 wayland = f"{user} WAYLAND_DISPLAY=wayland-1"
 machine.wait_for_file(f"{runtime_dir}/wayland-1")
 machine.succeed(f"{wayland} wayland-info")
+
+# REQ-OPS-016: sample the real process under journald, including its trusted
+# unit attribution. The invalid XKB layout may appear in libxkbcommon's
+# own diagnostics, but never in the compositor's structured record.
+machine.succeed(
+    f"{user} systemd-run --user --unit=keymap-warning -E XKB_DEFAULT_LAYOUT=canary_missing_layout "
+    "skorupa-compositor --headless"
+)
+warning = machine.wait_until_succeeds(
+    "journalctl -b --no-pager -n 1 -o json _SYSTEMD_USER_UNIT=keymap-warning.service "
+    "SKORUPA_EVENT=keymap_unavailable | grep .",
+    timeout=timedelta(seconds=10),
+)
+record = json.loads(warning)
+assert record["PRIORITY"] == "4"
+assert record["SYSLOG_IDENTIFIER"] == "skorupa-compositor"
+assert record["MESSAGE"] == "no keyboard: the default keymap did not compile"
+assert "canary_missing_layout" not in warning
+machine.succeed(f"{user} systemctl --user stop keymap-warning")
 
 
 def start_client(number: int) -> None:
@@ -46,8 +66,11 @@ verify_screen("first-remains-visible", (197, 42, 55))
 machine.send_key("meta_l-2")
 verify_screen("second-workspace", (41, 63, 188))
 machine.send_key("a")
-machine.wait_until_succeeds(f"test -f {runtime_dir}/client-2.input")
+machine.wait_until_succeeds(f"grep -q a {runtime_dir}/client-2.input", timeout=timedelta(seconds=10))
 assert machine.succeed(f"cat {runtime_dir}/client-2.input") == "a"
-machine.fail(f"test -e {runtime_dir}/client-1.input")
 machine.send_key("meta_l-1")
 verify_screen("returned-to-first", (197, 42, 55))
+# Observing B proves client 1 has processed any earlier A on its Wayland connection.
+machine.send_key("b")
+machine.wait_until_succeeds(f"grep -q b {runtime_dir}/client-1.input", timeout=timedelta(seconds=10))
+assert machine.succeed(f"cat {runtime_dir}/client-1.input") == "b"

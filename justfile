@@ -51,7 +51,7 @@ lint-fuzz:
 budget:
     python3 -B scripts/budget.py
 
-# Every test names a requirement id; ids in tests and spec/*.qnt exist in docs/requirements.md.
+# Every test names a requirement id; ids in tests, VM scripts and spec/*.qnt exist in docs/requirements.md.
 req-lint:
     python3 -B scripts/test_req_lint.py
     python3 -B scripts/req-lint.py

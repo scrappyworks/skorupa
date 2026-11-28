@@ -1,6 +1,5 @@
 //! The effective xdg window geometry is fixed by a particular surface commit.
 
-use smithay::desktop::utils::bbox_from_surface_tree;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_surface;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
@@ -69,7 +68,7 @@ pub(super) fn apply(toplevel: &ToplevelSurface, was_mapped: bool, mapped: bool) 
             .filter(|_| mapped && geometry.effective.is_none())
     });
     if let Some(requested) = requested {
-        let bounds = bbox_from_surface_tree(surface, (0, 0));
+        let bounds = super::subsurface_tree::bounds(surface);
         let Some(effective) = requested.intersection(bounds) else {
             if let Some(role) = toplevel.xdg_toplevel().data::<XdgShellSurfaceUserData>() {
                 role.xdg_surface().post_error(
@@ -105,5 +104,5 @@ pub(crate) fn effective(surface: &WlSurface) -> Rectangle<i32, Logical> {
             .current()
             .effective
     })
-    .unwrap_or_else(|| bbox_from_surface_tree(surface, (0, 0)))
+    .unwrap_or_else(|| super::subsurface_tree::bounds(surface))
 }
