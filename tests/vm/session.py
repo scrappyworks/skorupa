@@ -48,6 +48,9 @@ verify_screen("second-workspace", (41, 63, 188))
 machine.send_key("a")
 machine.wait_until_succeeds(f"test -f {runtime_dir}/client-2.input")
 assert machine.succeed(f"cat {runtime_dir}/client-2.input") == "a"
-machine.fail(f"test -e {runtime_dir}/client-1.input")
 machine.send_key("meta_l-1")
 verify_screen("returned-to-first", (197, 42, 55))
+# Observing B proves client 1 has processed any earlier A on its Wayland connection.
+machine.send_key("b")
+machine.wait_until_succeeds(f"grep -q b {runtime_dir}/client-1.input", timeout=timedelta(seconds=10))
+assert machine.succeed(f"cat {runtime_dir}/client-1.input") == "b"
