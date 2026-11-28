@@ -4,6 +4,7 @@ use std::any::Any;
 use std::cell::RefCell;
 
 use smithay::desktop::utils::with_surfaces_surface_tree;
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation;
 use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_subsurface::{self, WlSubsurface};
 use smithay::reexports::wayland_server::protocol::wl_surface::{self, WlSurface};
@@ -31,6 +32,15 @@ where
         handle: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
+        if let Some(wp_presentation::Request::Feedback { surface, .. }) =
+            (&request as &dyn Any).downcast_ref::<wp_presentation::Request>()
+        {
+            let surface = surface.clone();
+            super::feedback::swap_requests(&surface);
+            data.request(state, client, resource, request, handle, init);
+            super::feedback::swap_requests(&surface);
+            return;
+        }
         let moving = matches!(
             (&request as &dyn Any).downcast_ref::<wl_subsurface::Request>(),
             Some(wl_subsurface::Request::SetPosition { .. })

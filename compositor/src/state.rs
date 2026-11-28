@@ -5,6 +5,7 @@
 
 mod admission;
 mod dispatch;
+mod feedback;
 pub(crate) mod geometry;
 mod subsurface_position;
 
@@ -566,6 +567,7 @@ impl CompositorHandler for State {
             state.check_buffer_size(surface);
             subsurface_position::capture(surface);
             geometry::capture(surface);
+            feedback::capture(surface);
         });
     }
 
@@ -578,6 +580,7 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &WlSurface) {
         subsurface_position::apply(surface);
+        feedback::apply(surface);
         self.apply_buffer_mapping(surface);
         on_commit_buffer_handler::<Self>(surface);
         if let Some(index) = self

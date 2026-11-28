@@ -859,6 +859,125 @@ fn req_api_001_refresh_is_representable_in_each_wire_protocol() {
 }
 
 #[test]
+fn req_perf_015_replacing_a_buffer_discards_its_feedback_without_a_new_request() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let root = fixture.map(&mut client, RED);
+    let first = client.buffer(WIDTH, HEIGHT, Format::Xrgb8888, GREEN);
+    let replacement = client.buffer(WIDTH, HEIGHT, Format::Xrgb8888, BLUE);
+    client.commit(&root, Some(&first));
+    root.surface.attach(Some(&replacement), 0, 0);
+    root.surface.damage_buffer(0, 0, WIDTH, HEIGHT);
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60);
+    client.read();
+    assert_eq!(fixture.color(), BLUE);
+    assert_eq!(client.data.presented.len(), 1);
+    assert_eq!(client.data.discarded, 1);
+}
+
+#[test]
+fn req_perf_015_only_superseded_child_commits_lose_their_feedback() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let root = fixture.map(&mut client, RED);
+    let (child, _role) = client.create_subsurface(&root.surface);
+    let first = client.buffer(2, 2, Format::Xrgb8888, GREEN);
+    let replacement = client.buffer(2, 2, Format::Xrgb8888, BLUE);
+
+    child.attach(Some(&first), 0, 0);
+    client.request_presentation(&child);
+    child.commit();
+    child.attach(Some(&replacement), 0, 0);
+    child.damage_buffer(0, 0, 2, 2);
+    child.commit();
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60);
+    client.read();
+    assert_eq!(fixture.color(), BLUE);
+    assert_eq!(client.data.presented.len(), 1);
+    assert_eq!(client.data.discarded, 1);
+
+    child.attach(Some(&first), 0, 0);
+    child.damage_buffer(0, 0, 2, 2);
+    client.request_presentation(&child);
+    child.commit();
+    root.surface.commit();
+    // No new child commit. Merging its state again must keep its feedback.
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60 * 2);
+    client.read();
+    assert_eq!(fixture.color(), GREEN);
+    assert_eq!(client.data.presented.len(), 2);
+    assert_eq!(client.data.discarded, 1);
+}
+
+#[test]
+fn req_perf_015_feedback_for_the_next_child_commit_stays_pending() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let root = fixture.map(&mut client, RED);
+    let (child, _role) = client.create_subsurface(&root.surface);
+    let first = client.buffer(2, 2, Format::Xrgb8888, GREEN);
+    let second = client.buffer(2, 2, Format::Xrgb8888, BLUE);
+    child.attach(Some(&first), 0, 0);
+    let committed = client.request_presentation(&child);
+    child.commit();
+    let pending = client.request_presentation(&child);
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60);
+    client.read();
+    assert_eq!(fixture.color(), GREEN);
+    assert_eq!(client.data.last_presented, Some(committed));
+    assert_eq!(client.data.discarded, 0);
+
+    child.attach(Some(&second), 0, 0);
+    child.damage_buffer(0, 0, 2, 2);
+    child.commit();
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + 2 * HZ_60);
+    client.read();
+    assert_eq!(fixture.color(), BLUE);
+    assert_eq!(client.data.last_presented, Some(pending));
+    assert_eq!(client.data.discarded, 0);
+}
+
+#[test]
+fn req_perf_015_feedback_refers_to_the_committed_child_buffer_that_was_drawn() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let root = fixture.map(&mut client, RED);
+    let (child, _role) = client.create_subsurface(&root.surface);
+    let first = client.buffer(4, 4, Format::Xrgb8888, GREEN);
+    let second = client.buffer(4, 4, Format::Xrgb8888, BLUE);
+    child.attach(Some(&first), 0, 0);
+    let old_feedback = client.request_presentation(&child);
+    child.commit();
+    child.attach(Some(&second), 0, 0);
+    child.damage_buffer(0, 0, 4, 4);
+    child.set_buffer_scale(2);
+    let new_feedback = client.request_presentation(&child);
+    child.commit();
+    fixture.sync(&mut client);
+    assert_eq!(fixture.color(), RED);
+    fixture.advance_to(START + HZ_60);
+    root.surface.commit();
+    fixture.sync(&mut client);
+    assert_eq!(fixture.pixel(1, 1), BLUE);
+    assert_eq!(fixture.pixel(2, 0), RED);
+    assert_eq!(client.data.discarded, 1);
+    assert_eq!(client.data.last_discarded, Some(old_feedback));
+    assert_eq!(client.data.presented.len(), 2);
+    assert_eq!(client.data.last_presented, Some(new_feedback));
+    assert_eq!(client.data.presented[1].time, START + HZ_60);
+}
+
+#[test]
 fn req_perf_015_feedback_carries_the_time_of_each_flip_at_60_hz() {
     presents_one_interval_apart(60_000, HZ_60);
 }
