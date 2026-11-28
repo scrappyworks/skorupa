@@ -436,9 +436,11 @@ impl State {
                 placements,
                 content,
                 force_full_redraw,
+                now,
             ) {
-                Ok(true) => {}
-                Ok(false) => return (RenderOutcome::NoDamage, true),
+                Ok(crate::drm::PreparedState::Ready) => {}
+                Ok(crate::drm::PreparedState::Waiting) => return (RenderOutcome::NoDamage, true),
+                Ok(crate::drm::PreparedState::Stalled) => return (RenderOutcome::Skipped, false),
                 Err(err) => {
                     warn!(%err, "preparing the DRM frame failed");
                     return (RenderOutcome::Failed, false);

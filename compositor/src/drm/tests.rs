@@ -36,6 +36,7 @@ fn prepared(content: Content) -> PreparedFrame {
             ..frame::RenderedFrame::default()
         },
         fence: None,
+        deadline: Duration::from_secs(1),
     }
 }
 
@@ -95,6 +96,7 @@ fn req_perf_013_failed_synchronous_commit_keeps_the_original_event_pending() {
     let mut frames = DrmFrames {
         pending_flip: Some(PendingFlip::Expired),
         prepared: Some(prepared(Content::Session)),
+        ..DrmFrames::default()
     };
     assert!(frames.submit(|_, _| Err("commit failed".into())).is_err());
     assert_eq!(frames.submission(Content::Protected), None);
@@ -155,15 +157,87 @@ fn req_perf_003_redraws_during_a_fence_wait_preserve_the_frame_until_submission(
 }
 
 #[test]
+fn req_perf_013_stalled_session_fence_retires_buffers_at_the_deadline() {
+    let deadline = Duration::from_secs(1);
+    let mut frames = DrmFrames {
+        prepared: Some(PreparedFrame {
+            fence: Some(SyncPoint::from(TestFence(Arc::new(AtomicBool::new(false))))),
+            ..prepared(Content::Session)
+        }),
+        ..DrmFrames::default()
+    };
+    assert_eq!(
+        frames.poll_prepared(
+            Content::Session,
+            deadline.saturating_sub(Duration::from_nanos(1)),
+            || { panic!("retired a buffer before the deadline") }
+        ),
+        Some(PreparedState::Waiting)
+    );
+    let mut resets = 0;
+    assert_eq!(
+        frames.poll_prepared(Content::Session, deadline, || resets += 1),
+        None
+    );
+    assert_eq!(resets, 1);
+    assert!(frames.prepared.is_none());
+}
+
+#[test]
+fn req_perf_013_a_second_stall_waits_for_recovery_without_reallocating() {
+    let now = Duration::from_secs(2);
+    for recover_current in [false, true] {
+        let retired = Arc::new(AtomicBool::new(false));
+        let current = Arc::new(AtomicBool::new(false));
+        let mut frames = DrmFrames {
+            prepared: Some(PreparedFrame {
+                fence: Some(SyncPoint::from(TestFence(current.clone()))),
+                ..prepared(Content::Session)
+            }),
+            retired_fence: Some(SyncPoint::from(TestFence(retired.clone()))),
+            ..DrmFrames::default()
+        };
+        assert_eq!(
+            frames.poll_prepared(Content::Session, now, || panic!("unbounded buffer reset")),
+            Some(PreparedState::Stalled)
+        );
+        if recover_current {
+            current.store(true, Ordering::Relaxed);
+            assert_eq!(
+                frames.poll_prepared(Content::Session, now, || panic!("discarded a ready frame")),
+                Some(PreparedState::Ready)
+            );
+        } else {
+            retired.store(true, Ordering::Relaxed);
+            assert_eq!(frames.poll_prepared(Content::Session, now, || {}), None);
+        }
+    }
+}
+
+#[test]
 fn req_lock_011_prepared_cover_polls_its_fence_without_waiting() {
     let signaled = Arc::new(AtomicBool::new(false));
     let frame = PreparedFrame {
         fence: Some(SyncPoint::from(TestFence(signaled.clone()))),
         ..prepared(Content::Protected)
     };
-    assert!(!frame.ready());
+    let mut frames = DrmFrames {
+        prepared: Some(frame),
+        ..DrmFrames::default()
+    };
+    assert_eq!(
+        frames.poll_prepared(Content::Protected, Duration::MAX, || panic!(
+            "retired lock cover"
+        )),
+        Some(PreparedState::Waiting)
+    );
     signaled.store(true, Ordering::Relaxed);
-    assert!(frame.ready());
+    assert_eq!(
+        frames.poll_prepared(Content::Protected, Duration::MAX, || panic!(
+            "retired lock cover"
+        )),
+        Some(PreparedState::Ready)
+    );
 }
 
 fn render_session(state: &mut State) -> frame::RenderedFrame {
@@ -283,9 +357,9 @@ fn check_feedback_after_completed_flip(retire: fn(&mut State)) {
     let signaled = Arc::new(AtomicBool::new(false));
     let mut frames = DrmFrames {
         prepared: Some(PreparedFrame {
-            content: Content::Session,
             rendered: render_session(&mut compositor.state),
             fence: Some(SyncPoint::from(TestFence(signaled.clone()))),
+            ..prepared(Content::Session)
         }),
         ..DrmFrames::default()
     };
