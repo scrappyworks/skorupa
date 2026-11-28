@@ -70,7 +70,7 @@
       };
       # What `just budget` and `just req-lint` read: every Rust file of the
       # tree, wherever it lies, so that code outside a budgeted component is
-      # seen, plus the requirement catalog and the Quint model. A flake
+      # seen, plus the requirement catalog, Quint model and Python VM tests. A flake
       # source holds tracked files only, so "every" means every
       # tracked one.
       scriptSrc = lib.fileset.toSource {
@@ -81,6 +81,7 @@
           (lib.fileset.fileFilter (file: file.hasExt "rs") ./.)
           ./docs/requirements.md
           quintFiles
+          (lib.fileset.fileFilter (file: file.hasExt "py") ./tests/vm)
         ];
       };
 
