@@ -222,13 +222,16 @@ impl Client {
             .as_ref()
             .unwrap()
             .create_surface(&self.qh, ());
-        let role =
-            self.data
-                .subcompositor
-                .as_ref()
-                .unwrap()
-                .get_subsurface(&child, parent, &self.qh, ());
+        let role = self.subsurface_role(&child, parent);
         (child, role)
+    }
+
+    pub fn subsurface_role(&self, child: &WlSurface, parent: &WlSurface) -> WlSubsurface {
+        self.data
+            .subcompositor
+            .as_ref()
+            .unwrap()
+            .get_subsurface(child, parent, &self.qh, ())
     }
 
     #[allow(dead_code)] // Used by headless subsurface tests.

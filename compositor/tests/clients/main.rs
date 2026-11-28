@@ -524,6 +524,7 @@ fn req_api_001_desync_child_position_applies_on_its_parent_commit() {
     let mut client = fixture.connect();
     let root = fixture.map(&mut client, RED);
     let (child, role) = client.create_subsurface(&root.surface);
+    root.surface.commit();
     role.set_desync();
     let buffer = client.buffer(2, 2, Format::Xrgb8888, BLUE);
     child.attach(Some(&buffer), 0, 0);
@@ -547,6 +548,7 @@ fn req_layout_018_desync_child_commit_keeps_the_parent_position_pending() {
     let mut client = fixture.connect();
     let root = fixture.map(&mut client, RED);
     let (child, role) = client.create_subsurface(&root.surface);
+    root.surface.commit();
     role.set_desync();
     let buffer = client.buffer(2, 2, Format::Xrgb8888, BLUE);
     role.set_position(3, 0);
@@ -588,6 +590,188 @@ fn req_api_001_synced_parent_latches_only_its_own_child_position_request() {
     fixture.sync(&mut client);
     fixture.advance_to(START + HZ_60 * 2);
     assert_eq!((fixture.pixel(2, 0), fixture.pixel(4, 0)), (BLUE, GREEN));
+}
+
+#[test]
+fn req_api_001_new_desync_child_waits_for_parent_commit() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let root = fixture.map(&mut client, RED);
+    let (child, role) = client.create_subsurface(&root.surface);
+    role.set_desync();
+    let buffer = client.buffer(3, 3, Format::Xrgb8888, BLUE);
+    child.attach(Some(&buffer), 0, 0);
+    client.request_frame(&child);
+    child.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60);
+    client.read();
+    assert_eq!(client.data.frames, [millis(START)]);
+    assert!(!client.data.on_output(&child));
+    let before_parent = fixture.color();
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60 * 2);
+    client.read();
+    assert!(client.data.on_output(&child));
+    assert_eq!(client.data.frames.len(), 2);
+    assert_eq!((before_parent, fixture.color()), (RED, BLUE));
+}
+
+#[test]
+fn req_api_001_stacking_changes_wait_for_parent_commit() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let root = fixture.map(&mut client, RED);
+    let (lower, _lower_role) = client.create_subsurface(&root.surface);
+    let (upper, upper_role) = client.create_subsurface(&root.surface);
+    upper_role.set_desync();
+    let green = client.buffer(3, 3, Format::Xrgb8888, GREEN);
+    let blue = client.buffer(3, 3, Format::Xrgb8888, BLUE);
+    lower.attach(Some(&green), 0, 0);
+    lower.commit();
+    upper.attach(Some(&blue), 0, 0);
+    upper.commit();
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60);
+    assert_eq!(fixture.color(), BLUE);
+
+    upper_role.place_below(&lower);
+    upper.damage(0, 0, 3, 3);
+    upper.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60 * 2);
+    let before_parent = fixture.color();
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60 * 3);
+    let after_parent = fixture.color();
+    upper_role.place_above(&lower);
+    upper.damage(0, 0, 3, 3);
+    upper.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60 * 4);
+    let before_raise = fixture.color();
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60 * 5);
+    assert_eq!(
+        (before_parent, after_parent, before_raise, fixture.color()),
+        (BLUE, GREEN, GREEN, BLUE)
+    );
+}
+
+#[test]
+fn req_layout_018_dialog_bounds_only_include_applied_subsurfaces() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let parent = fixture.map(&mut client, RED);
+    let dialog = client.create_toplevel(Some(&parent));
+    fixture.sync(&mut client);
+    let blue = client.buffer(8, 6, Format::Xrgb8888, BLUE);
+    client.commit(&dialog, Some(&blue));
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60);
+    let (child, role) = client.create_subsurface(&dialog.surface);
+    role.set_desync();
+    let green = client.buffer(12, 6, Format::Xrgb8888, GREEN);
+    child.attach(Some(&green), 0, 0);
+    child.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60 * 2);
+    // The 8-pixel dialog stays centered at x=28 until it gains the wider child.
+    assert_eq!((fixture.pixel(26, 24), fixture.pixel(34, 24)), (RED, BLUE));
+    dialog.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60 * 3);
+    assert_eq!(
+        (fixture.pixel(26, 24), fixture.pixel(34, 24)),
+        (GREEN, GREEN)
+    );
+}
+
+#[test]
+fn req_api_001_synced_parent_applies_the_stacking_captured_at_its_commit() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let root = fixture.map(&mut client, RED);
+    let (parent, _parent_role) = client.create_subsurface(&root.surface);
+    let (leaf, role) = client.create_subsurface(&parent);
+    let green = client.buffer(3, 3, Format::Xrgb8888, GREEN);
+    let blue = client.buffer(3, 3, Format::Xrgb8888, BLUE);
+    leaf.attach(Some(&blue), 0, 0);
+    leaf.commit();
+    parent.attach(Some(&green), 0, 0);
+    parent.commit();
+    role.place_below(&parent);
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60);
+    assert_eq!(fixture.color(), BLUE);
+
+    parent.commit();
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60 * 2);
+    assert_eq!(fixture.color(), GREEN);
+}
+
+#[test]
+fn req_api_001_composed_subsurface_offsets_preserve_visible_coordinates() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let root = fixture.map(&mut client, RED);
+    root.xdg_surface.set_window_geometry(0, 0, WIDTH, HEIGHT);
+    let (outer, first) = client.create_subsurface(&root.surface);
+    let (middle, second) = client.create_subsurface(&outer);
+    let (leaf, third) = client.create_subsurface(&middle);
+    let green = client.buffer(2, 2, Format::Xrgb8888, GREEN);
+    let blue = client.buffer(2, 2, Format::Xrgb8888, BLUE);
+    // The middle surface lies beyond i32::MAX, but the leaf is back at x=40.
+    first.set_position(i32::MAX - 32, 0);
+    second.set_position(64, 0);
+    third.set_position(-(i32::MAX - 8), 0);
+    leaf.attach(Some(&blue), 0, 0);
+    leaf.commit();
+    middle.attach(Some(&green), 0, 0);
+    middle.commit();
+    outer.attach(Some(&green), 0, 0);
+    outer.commit();
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60);
+    assert_eq!((fixture.pixel(8, 0), fixture.pixel(40, 0)), (RED, BLUE));
+}
+
+#[test]
+fn req_api_001_recreated_subsurface_waits_for_a_fresh_parent_commit() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let root = fixture.map(&mut client, RED);
+    let (child, first_role) = client.create_subsurface(&root.surface);
+    let blue = client.buffer(3, 3, Format::Xrgb8888, BLUE);
+    child.attach(Some(&blue), 0, 0);
+    child.commit();
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60);
+    assert_eq!(fixture.color(), BLUE);
+
+    first_role.destroy();
+    let next_role = client.subsurface_role(&child, &root.surface);
+    next_role.set_desync();
+    child.attach(Some(&blue), 0, 0);
+    child.damage(0, 0, 3, 3);
+    child.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60 * 2);
+    assert_eq!(fixture.color(), RED);
+
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60 * 3);
+    assert_eq!(fixture.color(), BLUE);
 }
 
 #[test]
