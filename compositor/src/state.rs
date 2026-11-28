@@ -47,7 +47,6 @@ use smithay::wayland::shell::xdg::{
     XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
-use tracing::warn;
 
 use crate::drm::Drm;
 use crate::frame::{Placement, Timers};
@@ -224,7 +223,7 @@ impl State {
         // Without a keymap (no XKB data on this system) clients still get a
         // seat, only without a keyboard.
         if let Err(err) = seat.add_keyboard(XkbConfig::default(), 200, 25) {
-            warn!(%err, "no keyboard: the default keymap did not compile");
+            operational_warning!("keymap_unavailable", "no keyboard: the default keymap did not compile", %err);
         }
 
         let mut state = Self {

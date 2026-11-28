@@ -137,11 +137,14 @@ impl DrmFrames {
                 }
                 Ok(_) if matches!(pending, PendingFlip::Expired) => DrmFlip::Expired,
                 Ok(_) => {
-                    tracing::warn!("DRM completion did not have a submitted frame");
+                    operational_warning!(
+                        "drm_completion_without_frame",
+                        "DRM completion did not have a submitted frame"
+                    );
                     DrmFlip::Ignored
                 }
                 Err(err) => {
-                    tracing::warn!(%err, "DRM completion failed");
+                    operational_warning!("drm_completion_failed", "DRM completion failed", %err);
                     DrmFlip::Ignored
                 }
             },
@@ -594,7 +597,11 @@ impl Devices {
                 }
                 SessionEvent::ActivateSession => {
                     if let Err(err) = input.resume() {
-                        tracing::warn!(?err, "libinput resume failed");
+                        operational_warning!(
+                            "libinput_resume_failed",
+                            "libinput resume failed",
+                            ?err
+                        );
                     }
                     state.activate_drm();
                 }
@@ -613,7 +620,9 @@ impl Devices {
                     .complete_drm(clocks.monotonic, time, sequence);
             }
             DrmEvent::VBlank(_) => {}
-            DrmEvent::Error(err) => tracing::warn!(%err, "DRM event failed"),
+            DrmEvent::Error(err) => {
+                operational_warning!("drm_event_failed", "DRM event failed", %err);
+            }
         })?;
         Ok(())
     }

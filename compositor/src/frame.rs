@@ -30,7 +30,6 @@ use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_pre
 use smithay::utils::{Logical, Monotonic, Point, Rectangle};
 use smithay::wayland::compositor::SurfaceAttributes;
 use smithay::wayland::presentation::Refresh;
-use tracing::warn;
 
 use crate::drm::DrmFlip;
 use crate::layout::WindowId;
@@ -324,7 +323,9 @@ impl State {
                     self.reset_frame_clock(now);
                     self.lock_event(LockEvent::OutputOff);
                 }
-                Err(err) => warn!(%err, "could not blank the uncovered DRM output"),
+                Err(err) => {
+                    operational_warning!("drm_blank_failed", "could not blank the uncovered DRM output", %err);
+                }
             }
         }
     }
@@ -405,14 +406,19 @@ impl State {
                     }
                 }
                 Effect::FlipTimedOut => {
-                    warn!("flip did not complete; the frame counts as lost");
+                    operational_warning!(
+                        "flip_timed_out",
+                        "flip did not complete; the frame counts as lost"
+                    );
                     self.discard_pending_feedback();
                     if let Backend::Drm(backend) = &mut self.backend {
                         backend.expire_flip();
                     }
                     self.lock_event(LockEvent::FlipFailed);
                 }
-                Effect::Anomaly(anomaly) => warn!(?anomaly, "frame pacer anomaly"),
+                Effect::Anomaly(anomaly) => {
+                    operational_warning!("frame_pacer_anomaly", "frame pacer anomaly", ?anomaly);
+                }
             }
         }
     }
@@ -446,7 +452,7 @@ impl State {
                 Ok(true) => {}
                 Ok(false) => return (RenderOutcome::NoDamage, true),
                 Err(err) => {
-                    warn!(%err, "preparing the DRM frame failed");
+                    operational_warning!("drm_prepare_failed", "preparing the DRM frame failed", %err);
                     return (RenderOutcome::Failed, false);
                 }
             }
@@ -495,7 +501,7 @@ impl State {
                 }
             }
             Err(failure) => {
-                warn!(err = %failure.cause, "rendering the frame failed");
+                operational_warning!("frame_render_failed", "rendering the frame failed", err = %failure.cause);
                 (RenderOutcome::Failed, failure.redraw_needed)
             }
         }
@@ -578,7 +584,9 @@ impl State {
                     self.lock_event(LockEvent::OutputOn);
                     self.queue_redraw();
                 }
-                Err(err) => warn!(%err, "could not activate the DRM output"),
+                Err(err) => {
+                    operational_warning!("drm_activate_failed", "could not activate the DRM output", %err);
+                }
             }
         }
     }
