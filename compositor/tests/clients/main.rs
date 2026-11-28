@@ -1657,7 +1657,7 @@ fn req_lock_003_restored_keyboard_focus_starts_without_held_keys_or_modifiers() 
         client.data.last_enter_keys.take().as_deref(),
         Some(evdev_shift.as_slice())
     );
-    assert_ne!(client.data.depressed_modifiers.take().unwrap(), 0);
+    assert_ne!(client.data.depressed_modifiers_seen.take().unwrap(), 0);
     client.data.keys.clear();
 
     let (socket, mut peer) = UnixStream::pair().unwrap();
@@ -1680,7 +1680,7 @@ fn req_lock_003_restored_keyboard_focus_starts_without_held_keys_or_modifiers() 
     fixture.compositor.key_at(XKB_A, true, now);
     fixture.sync(&mut client);
     assert_eq!(client.data.keys, [Key::Leave]);
-    assert_eq!(client.data.depressed_modifiers, None);
+    assert_eq!(client.data.depressed_modifiers_seen, None);
 
     let token = fixture.compositor.sleep_hold_token().unwrap();
     assert!(fixture.compositor.end_sleep_hold(now, token));
@@ -1689,7 +1689,27 @@ fn req_lock_003_restored_keyboard_focus_starts_without_held_keys_or_modifiers() 
     fixture.sync(&mut client);
     assert_eq!(client.data.keys, [Key::Leave, Key::Enter]);
     assert_eq!(client.data.last_enter_keys.as_deref(), Some([].as_slice()));
-    assert_eq!(client.data.depressed_modifiers, Some(0));
+    assert_eq!(client.data.depressed_modifiers_seen, Some(0));
+
+    // Releasing the old keys must be silent. A fresh press proves input resumed.
+    client.data.keys.clear();
+    let now = lock_clocks(fixture.now);
+    for (key, pressed) in [
+        (XKB_LEFT_SHIFT, false),
+        (XKB_A, false),
+        (XKB_A, true),
+        (XKB_A, false),
+    ] {
+        fixture.compositor.key_at(key, pressed, now);
+    }
+    fixture.sync(&mut client);
+    let a = |pressed| Key::Press {
+        key: XKB_A - 8,
+        pressed,
+        time: millis(now.monotonic),
+    };
+    assert_eq!(client.data.keys, [a(true), a(false)]);
+    assert_eq!(client.data.depressed_modifiers_seen, Some(0));
 }
 
 #[test]
