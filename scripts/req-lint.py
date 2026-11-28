@@ -5,7 +5,7 @@
    name, or `REQ-PROTO-001` in its doc comment.
 2. Every fuzz target names a requirement somewhere in its file.
 3. Every requirement named this way, and every `REQ-...` in the Quint model
-   (spec/*.qnt), is listed in docs/requirements.md.
+   (spec/*.qnt) and Python VM tests (tests/vm), is listed in docs/requirements.md.
 
 The catalog must exist in both a checkout and a source export. Only ids
 defined in the first cell of a catalog or model mapping row count.
@@ -26,6 +26,7 @@ REQUIREMENTS = Path("docs/requirements.md")
 # Anything that claims to be an id: REQ-PROTO-001, and also REQ-SOME-NAME, so
 # that an id in another style is reported instead of overlooked.
 ID_IN_TEXT = re.compile(r"\bREQ-[A-Z0-9]+(?:-[A-Z0-9]+)+\b")
+GROUPED_IDS = re.compile(rf"({ID_IN_TEXT.pattern})((?:/[0-9]+\b)*)")
 ID_IN_NAME = re.compile(r"(?:^|_)req_([a-z][a-z0-9]*)_([0-9]+)(?=_|$)")
 TEST_ATTRIBUTE = re.compile(r"\s*#\[(?:test|kani::proof)\]")
 FUNCTION = re.compile(r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)")
@@ -83,11 +84,16 @@ def main() -> int:
             for requirement in ids:
                 used.setdefault(requirement, str(shown))
     models = [shown for shown in repository_files(root, ".qnt") if shown.parts[0] == "spec"]
-    for shown in models:
+    vm_scripts = [p for p in repository_files(root, ".py") if p.parts[:2] == ("tests", "vm")]
+    for shown in models + vm_scripts:
         lines = (root / shown).read_text(encoding="utf-8").splitlines()
         for number, line in enumerate(lines, start=1):
-            for requirement in ID_IN_TEXT.findall(line):
-                used.setdefault(requirement, f"{shown}:{number}")
+            for requirement, suffixes in GROUPED_IDS.findall(line):
+                where = f"{shown}:{number}"
+                used.setdefault(requirement, where)
+                prefix = requirement.rsplit("-", 1)[0]
+                for suffix in suffixes.split("/")[1:]:
+                    used.setdefault(f"{prefix}-{suffix}", where)
 
     requirements = root / REQUIREMENTS
     if requirements.is_file():
@@ -106,7 +112,7 @@ def main() -> int:
 
     print(
         f"req-lint: {count} tests, proofs and fuzz targets, {len(models)} model files, "
-        f"{len(used)} requirement ids: {checked}"
+        f"{len(vm_scripts)} VM scripts, {len(used)} requirement ids: {checked}"
     )
     for failure in failures:
         print(f"req-lint: {failure}", file=sys.stderr)
