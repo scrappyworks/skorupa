@@ -12,7 +12,7 @@ use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
 use smithay::wayland::compositor::{
-    Cacheable, SUBSURFACE_ROLE, SubsurfaceUserData, SurfaceAttributes, with_states,
+    Cacheable, SUBSURFACE_ROLE, SubsurfaceUserData, SurfaceAttributes, get_parent, with_states,
 };
 use smithay::wayland::{Dispatch2, GlobalDispatch2};
 
@@ -41,10 +41,27 @@ where
             super::feedback::swap_requests(&surface);
             return;
         }
-        let moving = matches!(
-            (&request as &dyn Any).downcast_ref::<wl_subsurface::Request>(),
-            Some(wl_subsurface::Request::SetPosition { .. })
-        );
+        if let Some(subrequest) = (&request as &dyn Any).downcast_ref::<wl_subsurface::Request>()
+            && let Some(role) = (resource as &dyn Any).downcast_ref::<WlSubsurface>()
+        {
+            let moving = matches!(subrequest, wl_subsurface::Request::SetPosition { .. });
+            if matches!(
+                subrequest,
+                wl_subsurface::Request::PlaceAbove { .. }
+                    | wl_subsurface::Request::PlaceBelow { .. }
+            ) && let Some(parent) = role
+                .data::<SubsurfaceUserData>()
+                .and_then(|data| get_parent(data.surface()))
+            {
+                super::subsurface_tree::changed(&parent);
+            }
+            // Smithay applies the client's scale to the position and validates stacking.
+            data.request(state, client, resource, request, handle, init);
+            if moving {
+                super::subsurface_position::requested(role);
+            }
+            return;
+        }
         let staging = (resource as &dyn Any)
             .downcast_ref::<WlSurface>()
             .zip((&request as &dyn Any).downcast_ref::<wl_surface::Request>())
@@ -52,9 +69,6 @@ where
                 begin_request(surface, request, handle).then_some(surface)
             });
         data.request(state, client, resource, request, handle, init);
-        if moving && let Some(role) = (resource as &dyn Any).downcast_ref::<WlSubsurface>() {
-            super::subsurface_position::requested(role);
-        }
         if let Some(surface) = staging {
             swap_pending(surface);
         }
@@ -66,6 +80,7 @@ where
         if let Some(role) = resource.data::<SubsurfaceUserData>() {
             if let Some(object) = (resource as &dyn Any).downcast_ref::<WlSubsurface>() {
                 super::subsurface_position::destroyed(object, role.surface());
+                super::subsurface_tree::destroyed(role.surface());
             }
             // The child wl_surface may already be gone. Its role still belongs
             // to the connection identified by Wayland for this destructor.
