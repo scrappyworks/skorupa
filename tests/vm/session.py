@@ -46,7 +46,7 @@ verify_screen("first-remains-visible", (197, 42, 55))
 machine.send_key("meta_l-2")
 verify_screen("second-workspace", (41, 63, 188))
 machine.send_key("a")
-machine.wait_until_succeeds(f"test -f {runtime_dir}/client-2.input")
+machine.wait_until_succeeds(f"grep -q a {runtime_dir}/client-2.input", timeout=timedelta(seconds=10))
 assert machine.succeed(f"cat {runtime_dir}/client-2.input") == "a"
 machine.send_key("meta_l-1")
 verify_screen("returned-to-first", (197, 42, 55))
