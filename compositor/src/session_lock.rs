@@ -193,12 +193,14 @@ impl State {
             let Some(session) = self.session_lock.as_mut() else {
                 return;
             };
+            let now = session.now.monotonic;
             match effect {
-                Effect::RouteInput(mode) => self.set_session_visible(mode == InputMode::Session),
-                Effect::ShowFallback => self.set_session_visible(false),
+                Effect::RouteInput(mode) => {
+                    self.set_session_visible(mode == InputMode::Session, now);
+                }
+                Effect::ShowFallback => self.set_session_visible(false, now),
                 Effect::ScheduleFrame => {
                     if session.needs_cover_frame() {
-                        let now = session.now.monotonic;
                         self.arm_cover_deadline(now);
                     }
                     self.queue_redraw();
