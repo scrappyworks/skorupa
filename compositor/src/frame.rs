@@ -78,12 +78,12 @@ where
         } else {
             rect.loc - geometry.loc
         };
-        subsurface_tree::visit(surface, origin, &mut |surface, states, bounds| {
+        subsurface_tree::visit(surface, origin.to_f64(), &mut |surface, states, bounds| {
             match WaylandSurfaceRenderElement::from_surface(
                 renderer,
                 surface,
                 states,
-                bounds.loc.to_f64().to_physical(1.0),
+                bounds.loc.to_physical(1.0),
                 1.0,
                 Kind::Unspecified,
             ) {
@@ -659,7 +659,7 @@ impl State {
         for window in &self.windows {
             subsurface_tree::visit(
                 window.toplevel.wl_surface(),
-                (0, 0).into(),
+                (0.0, 0.0).into(),
                 &mut |surface, states, _| {
                     let last = states.data_map.get_or_insert(LastFrameCallback::default);
                     let visible = sequence.is_some()

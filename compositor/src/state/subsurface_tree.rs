@@ -109,8 +109,8 @@ pub(super) fn capture(parent: &WlSurface) {
 /// bounds nesting. A plain toplevel needs no stack allocation.
 pub(crate) fn visit(
     surface: &WlSurface,
-    origin: Point<i32, Logical>,
-    f: &mut impl FnMut(&WlSurface, &SurfaceData, Rectangle<i32, Logical>),
+    origin: Point<f64, Logical>,
+    f: &mut impl FnMut(&WlSurface, &SurfaceData, Rectangle<f64, Logical>),
 ) {
     with_states(surface, |states| {
         let Some(view) = states
@@ -120,7 +120,8 @@ pub(crate) fn visit(
         else {
             return;
         };
-        let bounds = Rectangle::new(origin + view.offset, view.dst);
+        // Nested offsets may leave the i32 range and return to the viewport.
+        let bounds = Rectangle::new(origin + view.offset.to_f64(), view.dst.to_f64());
         let mut stack = states
             .cached_state
             .has::<Stack>()
@@ -145,8 +146,8 @@ pub(crate) fn visit(
 
 pub(super) fn bounds(surface: &WlSurface) -> Rectangle<i32, Logical> {
     let mut result = Rectangle::default();
-    visit(surface, (0, 0).into(), &mut |_, _, bounds| {
-        result = result.merge(bounds);
+    visit(surface, (0.0, 0.0).into(), &mut |_, _, bounds| {
+        result = result.merge(bounds.to_i32_round());
     });
     result
 }

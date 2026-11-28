@@ -718,6 +718,33 @@ fn req_api_001_synced_parent_applies_the_stacking_captured_at_its_commit() {
 }
 
 #[test]
+fn req_api_001_composed_subsurface_offsets_preserve_visible_coordinates() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let root = fixture.map(&mut client, RED);
+    root.xdg_surface.set_window_geometry(0, 0, WIDTH, HEIGHT);
+    let (outer, first) = client.create_subsurface(&root.surface);
+    let (middle, second) = client.create_subsurface(&outer);
+    let (leaf, third) = client.create_subsurface(&middle);
+    let green = client.buffer(2, 2, Format::Xrgb8888, GREEN);
+    let blue = client.buffer(2, 2, Format::Xrgb8888, BLUE);
+    // The middle surface lies beyond i32::MAX, but the leaf is back at x=40.
+    first.set_position(i32::MAX - 32, 0);
+    second.set_position(64, 0);
+    third.set_position(-(i32::MAX - 8), 0);
+    leaf.attach(Some(&blue), 0, 0);
+    leaf.commit();
+    middle.attach(Some(&green), 0, 0);
+    middle.commit();
+    outer.attach(Some(&green), 0, 0);
+    outer.commit();
+    root.surface.commit();
+    fixture.sync(&mut client);
+    fixture.advance_to(START + HZ_60);
+    assert_eq!((fixture.pixel(8, 0), fixture.pixel(40, 0)), (RED, BLUE));
+}
+
+#[test]
 fn req_api_001_recreated_subsurface_waits_for_a_fresh_parent_commit() {
     let mut fixture = Fixture::new(config());
     let mut client = fixture.connect();
