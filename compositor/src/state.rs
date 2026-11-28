@@ -8,6 +8,7 @@ mod dispatch;
 mod feedback;
 pub(crate) mod geometry;
 mod subsurface_position;
+pub(crate) mod subsurface_tree;
 
 use std::cell::Cell;
 use std::error::Error;
@@ -562,7 +563,7 @@ impl CompositorHandler for State {
         }
     }
 
-    fn new_subsurface(&mut self, surface: &WlSurface, _: &WlSurface) {
+    fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
         // A per-connection bound also bounds every recursive surface-tree walk,
         // including trees assembled from the leaves towards the root.
         const MAX_SUBSURFACES: usize = 64;
@@ -571,13 +572,16 @@ impl CompositorHandler for State {
             && data.subsurfaces.fetch_add(1, Ordering::Relaxed) >= MAX_SUBSURFACES
         {
             admission::resource_limit_reached(surface, c"too many subsurface roles");
+            return;
         }
+        subsurface_tree::created(surface, parent);
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
         add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
             state.check_buffer_size(surface);
             subsurface_position::capture(surface);
+            subsurface_tree::capture(surface);
             geometry::capture(surface);
             feedback::capture(surface);
         });
