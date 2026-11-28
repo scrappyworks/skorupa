@@ -34,6 +34,21 @@ class RequirementCatalogTests(unittest.TestCase):
             harness.write_text("#[kani::proof]\nfn req_ops_011_proof() {}\n")
             self.assertEqual(self.run_gate(root).returncode, 0)
 
+    def test_req_ops_007_vm_scenario_checks_each_requirement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "docs").mkdir()
+            catalog = root / "docs/requirements.md"
+            catalog.write_text("| REQ-LOCK-002 | Lock |\n| REQ-AUTH-001 | Auth |\n")
+            scenario = root / "tests/vm/session.py"
+            scenario.parent.mkdir(parents=True)
+            scenario.write_text('"""REQ-LOCK-002/003 and REQ-AUTH-001."""\n')
+            result = self.run_gate(root)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("tests/vm/session.py:1: REQ-LOCK-003", result.stderr)
+            catalog.write_text(catalog.read_text() + "| REQ-LOCK-003 | Lock |\n")
+            self.assertEqual(self.run_gate(root).returncode, 0)
+
     def test_req_ops_007_only_definitions_count(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
