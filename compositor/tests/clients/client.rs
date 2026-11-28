@@ -84,6 +84,8 @@ pub struct Data {
     pub frames: Vec<u32>,
     pub presented: Vec<Presented>,
     pub discarded: u32,
+    pub last_discarded: Option<WpPresentationFeedback>,
+    pub last_presented: Option<WpPresentationFeedback>,
     pub keys: Vec<Key>,
     /// Surfaces that received an enter without a subsequent leave.
     surfaces_on_output: HashSet<WlSurface>,
@@ -262,6 +264,14 @@ impl Client {
         buffer
     }
 
+    pub fn request_presentation(&self, surface: &WlSurface) -> WpPresentationFeedback {
+        self.data
+            .presentation
+            .as_ref()
+            .unwrap()
+            .feedback(surface, &self.qh, ())
+    }
+
     /// Commits the buffer as fully damaged, asking for a frame callback and
     /// for presentation feedback.
     pub fn commit(&mut self, window: &Window, buffer: Option<&WlBuffer>) {
@@ -270,8 +280,7 @@ impl Client {
             window.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         }
         window.surface.frame(&self.qh, CallbackKind::Frame);
-        let presentation = self.data.presentation.as_ref().unwrap();
-        presentation.feedback(&window.surface, &self.qh, ());
+        self.request_presentation(&window.surface);
         window.surface.commit();
     }
 }
@@ -453,7 +462,7 @@ impl Dispatch<WpPresentation, ()> for Data {
 impl Dispatch<WpPresentationFeedback, ()> for Data {
     fn event(
         state: &mut Self,
-        _: &WpPresentationFeedback,
+        feedback: &WpPresentationFeedback,
         event: wp_presentation_feedback::Event,
         (): &(),
         _: &Connection,
@@ -468,16 +477,22 @@ impl Dispatch<WpPresentationFeedback, ()> for Data {
                 seq_hi,
                 seq_lo,
                 flags,
-            } => state.presented.push(Presented {
-                time: Duration::new(u64::from(tv_sec_hi) << 32 | u64::from(tv_sec_lo), tv_nsec),
-                refresh: Duration::from_nanos(refresh.into()),
-                sequence: u64::from(seq_hi) << 32 | u64::from(seq_lo),
-                flags: match flags {
-                    WEnum::Value(kind) => kind.bits(),
-                    WEnum::Unknown(bits) => bits,
-                },
-            }),
-            wp_presentation_feedback::Event::Discarded => state.discarded += 1,
+            } => {
+                state.last_presented = Some(feedback.clone());
+                state.presented.push(Presented {
+                    time: Duration::new(u64::from(tv_sec_hi) << 32 | u64::from(tv_sec_lo), tv_nsec),
+                    refresh: Duration::from_nanos(refresh.into()),
+                    sequence: u64::from(seq_hi) << 32 | u64::from(seq_lo),
+                    flags: match flags {
+                        WEnum::Value(kind) => kind.bits(),
+                        WEnum::Unknown(bits) => bits,
+                    },
+                });
+            }
+            wp_presentation_feedback::Event::Discarded => {
+                state.discarded += 1;
+                state.last_discarded = Some(feedback.clone());
+            }
             _ => {}
         }
     }
