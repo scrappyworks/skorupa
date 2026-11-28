@@ -105,7 +105,6 @@ impl DrmFrames {
             .as_ref()
             .is_some_and(|fence| !fence.is_reached())
         {
-            // Both attempts stalled. Only a new redraw or seat activation retries.
             return Some(PreparedState::Stalled);
         }
         // REQ-PERF-013: render_frame releases its previous slot before acquiring
@@ -418,12 +417,7 @@ impl Drm {
         now: Duration,
     ) -> Result<PreparedState, Box<dyn Error>> {
         if let Some(state) = self.frames.poll_prepared(content, now, || {
-            tracing::event!(
-                name: "DRM render fence timed out",
-                target: "skorupa.ops.drm_fence_timed_out",
-                tracing::Level::WARN,
-                {}
-            );
+            operational_warning!("drm_fence_timed_out", "DRM render fence timed out");
             self.surface.reset_buffers();
         }) {
             return Ok(state);
