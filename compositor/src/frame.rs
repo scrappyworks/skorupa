@@ -31,7 +31,7 @@ use smithay::utils::{Logical, Monotonic, Point, Rectangle};
 use smithay::wayland::compositor::SurfaceAttributes;
 use smithay::wayland::presentation::Refresh;
 
-use crate::drm::DrmFlip;
+use crate::drm::{DrmFlip, PreparedState};
 use crate::layout::WindowId;
 use crate::state::{Backend, State, Window, subsurface_tree};
 
@@ -164,6 +164,8 @@ const FRAME_CALLBACK_THROTTLE: Duration = Duration::from_millis(995);
 /// How long after a round of frame callbacks the surfaces that are still
 /// waiting for one are looked at again.
 const FRAME_CALLBACK_FALLBACK: Duration = Duration::from_secs(1);
+// Two GPU fences are still pending. Check for recovery without waking at every vblank.
+const STALLED_FENCE_RECHECK: Duration = Duration::from_secs(1);
 const COVER_TIMEOUT: Duration = Duration::from_millis(500);
 const COVER_RETRY: Duration = Duration::from_millis(100);
 const COVER_BLANK_ATTEMPTS: u8 = 3;
@@ -210,6 +212,7 @@ pub(crate) struct Timers {
     estimated_vblank: Option<Duration>,
     throttle: Option<Duration>,
     flip_watchdog: Option<Duration>,
+    fence_recheck: Option<Duration>,
     fallback: Option<Duration>,
     cover: CoverTimer,
 }
@@ -217,6 +220,21 @@ pub(crate) struct Timers {
 const PACER_TIMERS: [Timer; 3] = [Timer::EstimatedVBlank, Timer::Throttle, Timer::FlipWatchdog];
 
 impl Timers {
+    fn defer_prepared(
+        &mut self,
+        state: PreparedState,
+        now: Duration,
+    ) -> Option<(RenderOutcome, bool)> {
+        match state {
+            PreparedState::Ready => None,
+            PreparedState::Waiting => Some((RenderOutcome::NoDamage, true)),
+            PreparedState::Stalled => {
+                self.fence_recheck = Some(now.saturating_add(STALLED_FENCE_RECHECK));
+                Some((RenderOutcome::Skipped, false))
+            }
+        }
+    }
+
     fn slot(&mut self, timer: Timer) -> &mut Option<Duration> {
         match timer {
             Timer::EstimatedVBlank => &mut self.estimated_vblank,
@@ -230,6 +248,7 @@ impl Timers {
             self.estimated_vblank,
             self.throttle,
             self.flip_watchdog,
+            self.fence_recheck,
             self.fallback,
             self.cover.deadline,
         ]
@@ -302,6 +321,11 @@ impl State {
         if self.timers.fallback.is_some_and(|at| at <= now) {
             self.timers.fallback = None;
             self.send_frame_callbacks(now, None);
+        }
+        if self.timers.fence_recheck.is_some_and(|due| due <= now) {
+            self.timers.fence_recheck = None;
+            // Recheck the prepared frame without marking its scene as changed.
+            self.pace(now, Event::QueueRedraw, sample);
         }
         self.pace(now, Event::Redraw { now }, sample);
     }
@@ -435,6 +459,7 @@ impl State {
         content: Content,
         sample: &mut impl FnMut() -> Clocks,
     ) -> (RenderOutcome, bool) {
+        self.timers.fence_recheck = None;
         let protected = content == Content::Protected;
         let force_full_redraw = protected && self.needs_cover_frame();
         if let Backend::Drm(backend) = &mut self.backend {
@@ -442,19 +467,22 @@ impl State {
                 return (RenderOutcome::Skipped, false);
             }
             let placements = if protected { &[][..] } else { &self.placements };
-            match backend.prepare(
+            let prepared = match backend.prepare(
                 &self.output,
                 &self.windows,
                 placements,
                 content,
                 force_full_redraw,
+                now,
             ) {
-                Ok(true) => {}
-                Ok(false) => return (RenderOutcome::NoDamage, true),
+                Ok(prepared) => prepared,
                 Err(err) => {
                     operational_warning!("drm_prepare_failed", "preparing the DRM frame failed", %err);
                     return (RenderOutcome::Failed, false);
                 }
+            };
+            if let Some(deferred) = self.timers.defer_prepared(prepared, now) {
+                return deferred;
             }
         }
 
@@ -700,6 +728,30 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn req_perf_013_second_stall_wakes_an_idle_output_without_a_client() {
+        let mut compositor = crate::Compositor::new(crate::Config::default()).unwrap();
+        let now = Duration::from_secs(2);
+        compositor.state.reset_frame_clock(now);
+        let sequence = compositor.state.pacer.frame_callback_sequence();
+        assert_eq!(
+            compositor
+                .state
+                .timers
+                .defer_prepared(PreparedState::Stalled, now),
+            Some((RenderOutcome::Skipped, false))
+        );
+        let due = now + Duration::from_secs(1);
+        assert_eq!(compositor.next_deadline(), Some(due));
+        compositor
+            .dispatch(due.saturating_sub(Duration::from_nanos(1)))
+            .unwrap();
+        assert_eq!(compositor.state.pacer.frame_callback_sequence(), sequence);
+        compositor.dispatch(due).unwrap();
+        assert_ne!(compositor.state.pacer.frame_callback_sequence(), sequence);
+        assert_eq!(compositor.state.timers.fence_recheck, None);
+    }
 
     #[test]
     fn req_perf_014_frame_clock_reset_does_not_reuse_the_last_callback_cycle() {

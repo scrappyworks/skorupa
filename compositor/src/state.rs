@@ -65,7 +65,7 @@ pub struct Config {
     /// Largest client buffer that is accepted, in pixels per side. Enough
     /// for an 8K video frame; anything larger is refused before it is read.
     pub max_buffer_size: (i32, i32),
-    /// How long a submitted frame may wait for its flip.
+    /// Maximum wait for a session render fence or for a submitted page flip.
     pub flip_timeout: Duration,
 }
 

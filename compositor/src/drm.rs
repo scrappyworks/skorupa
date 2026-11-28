@@ -50,6 +50,7 @@ pub(crate) struct Drm {
     gpu: GpuManager<Api>,
     node: DrmNode,
     pub(crate) refresh_interval: Duration,
+    fence_timeout: Duration,
     active: bool,
     power: OutputPower,
     frames: DrmFrames,
@@ -59,12 +60,14 @@ pub(crate) struct Drm {
 struct DrmFrames {
     pending_flip: Option<PendingFlip>,
     prepared: Option<PreparedFrame>,
+    retired_fence: Option<SyncPoint>,
 }
 
 struct PreparedFrame {
     content: Content,
     rendered: frame::RenderedFrame,
     fence: Option<SyncPoint>,
+    deadline: Duration,
 }
 
 impl PreparedFrame {
@@ -73,7 +76,46 @@ impl PreparedFrame {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreparedState {
+    Ready,
+    Waiting,
+    Stalled,
+}
+
 impl DrmFrames {
+    fn poll_prepared(
+        &mut self,
+        content: Content,
+        now: Duration,
+        reset_buffers: impl FnOnce(),
+    ) -> Option<PreparedState> {
+        let frame = self
+            .prepared
+            .as_mut()
+            .filter(|frame| frame.content == content)?;
+        if frame.ready() {
+            return Some(PreparedState::Ready);
+        }
+        if content == Content::Protected || now < frame.deadline {
+            return Some(PreparedState::Waiting);
+        }
+        if self
+            .retired_fence
+            .as_ref()
+            .is_some_and(|fence| !fence.is_reached())
+        {
+            return Some(PreparedState::Stalled);
+        }
+        // REQ-PERF-013: render_frame releases its previous slot before acquiring
+        // another. Retire the old swapchain first so GPU writes cannot target the
+        // replacement buffer. KMS retains its current and submitted buffers.
+        reset_buffers();
+        self.retired_fence = frame.fence.take();
+        self.prepared = None;
+        None
+    }
+
     fn submission(&self, content: Content) -> Option<Submission> {
         match self.pending_flip {
             None => Some(Submission::Queue),
@@ -350,6 +392,7 @@ impl Drm {
             node,
             active: true,
             refresh_interval: interval,
+            fence_timeout: config.flip_timeout,
             frames: DrmFrames::default(),
             power: OutputPower::On,
         };
@@ -371,11 +414,13 @@ impl Drm {
         placements: &[frame::Placement],
         content: Content,
         force_full_redraw: bool,
-    ) -> Result<bool, Box<dyn Error>> {
-        if let Some(frame) = &self.frames.prepared
-            && frame.content == content
-        {
-            return Ok(frame.ready());
+        now: Duration,
+    ) -> Result<PreparedState, Box<dyn Error>> {
+        if let Some(state) = self.frames.poll_prepared(content, now, || {
+            operational_warning!("drm_fence_timed_out", "DRM render fence timed out");
+            self.surface.reset_buffers();
+        }) {
+            return Ok(state);
         }
         self.frames.prepared = None;
         let synchronous = self.frames.submission(content) == Some(Submission::Commit);
@@ -425,8 +470,13 @@ impl Drm {
                 frame.states,
             ),
             fence,
+            deadline: now.saturating_add(self.fence_timeout),
         });
-        Ok(ready)
+        Ok(if ready {
+            PreparedState::Ready
+        } else {
+            PreparedState::Waiting
+        })
     }
 
     pub(crate) fn discard_prepared(&mut self) {
@@ -525,6 +575,7 @@ impl Drm {
             .activate(false)
             .map_err(|err| err.to_string())?;
         self.surface.reset_buffers();
+        self.frames.retired_fence = None;
         self.active = true;
         self.power = OutputPower::On;
         Ok(())
