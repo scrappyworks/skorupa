@@ -40,6 +40,18 @@ descriptor. A second inhibitor requested while preparing for sleep returns
 rejects a one-second delay. The guest's test polkit rule grants only its test
 user permission to take the delay inhibitor.
 
+## PAM reference
+
+```sh
+nix build --no-link .#checks.x86_64-linux.vm-pam-oracle --print-build-logs
+```
+
+This checks real Linux-PAM against `pam_unix` and an account policy that
+always denies. The account check rejects both account expiry and password
+expiry even when password authentication succeeds. The harness generates its
+fixture password inside the guest and passes it through stdin. It is an
+independent reference, not a test of Skorupa's worker or unlock path.
+
 ## Session lock
 
 The lock guest uses the DRM compositor with a scripted broker attached through
