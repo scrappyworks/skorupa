@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 
 use skorupa_protocol::PREFIX_LEN;
 use skorupa_protocol::password::{self, MAX_FRAME_LEN, Password};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Scratch storage for one password frame at a time. The entire buffer is
 /// wiped after each operation, including error returns and unwinding panics.
@@ -78,14 +78,29 @@ impl PasswordBuffer {
         consume: impl FnOnce(Password<'_>) -> T,
     ) -> Result<T, PasswordIoError> {
         let guard = Wipe(&mut self.0);
-        let (prefix, rest) = guard
-            .0
-            .split_first_chunk_mut::<PREFIX_LEN>()
-            .ok_or(password::Error::Truncated { needed: PREFIX_LEN })?;
-        read_exact_no_retry(source, prefix)?;
-        let length = password::frame_len(*prefix)?;
-        read_exact_no_retry(source, &mut rest[..length - PREFIX_LEN])?;
-        let password = password::decode(&guard.0[..length])?;
+        Ok(consume(read_frame(guard.0, source)?))
+    }
+
+    /// Consumes a single password request only after the sender closes its
+    /// write side. Use a channel with an absolute deadline covering the entire
+    /// exchange, including this EOF check. Do not reuse the channel.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed or incomplete frames, trailing bytes and all I/O
+    /// errors without calling `consume`. Does not retry `Interrupted`.
+    pub fn read_request_with<T>(
+        &mut self,
+        source: &mut impl Read,
+        consume: impl FnOnce(Password<'_>) -> T,
+    ) -> Result<T, PasswordIoError> {
+        let guard = Wipe(&mut self.0);
+        let password = read_frame(guard.0, source)?;
+        // Extra data can itself contain secret bytes, even on a bad request.
+        let mut extra = Zeroizing::new([0]);
+        if source.read(&mut *extra)? != 0 {
+            return Err(password::Error::TrailingBytes.into());
+        }
         Ok(consume(password))
     }
 
@@ -108,6 +123,19 @@ impl PasswordBuffer {
         write_all_no_retry(destination, &guard.0[..length])?;
         Ok(())
     }
+}
+
+fn read_frame<'a>(
+    bytes: &'a mut [u8; MAX_FRAME_LEN],
+    source: &mut impl Read,
+) -> Result<Password<'a>, PasswordIoError> {
+    let (prefix, rest) = bytes
+        .split_first_chunk_mut::<PREFIX_LEN>()
+        .ok_or(password::Error::Truncated { needed: PREFIX_LEN })?;
+    read_exact_no_retry(source, prefix)?;
+    let length = password::frame_len(*prefix)?;
+    read_exact_no_retry(source, &mut rest[..length - PREFIX_LEN])?;
+    Ok(password::decode(&bytes[..length])?)
 }
 
 /// Secret-free failure information; even arbitrary I/O error payloads are discarded.
