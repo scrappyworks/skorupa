@@ -92,7 +92,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | Client to compositor | ordinary socket, security-context listeners, inherited descriptors | how the connection was made, never UID, PID, app id or bus name | REQ-GRANT-002, REQ-GRANT-003, REQ-GRANT-004, REQ-GRANT-009, REQ-GRANT-012 |
 | `lock/ui` to compositor | presentation-only role | inherited descriptor | REQ-LOCK-008, REQ-TRUST-001, REQ-TRUST-006 |
-| Credential instance to `authd` | `protocol/` frames with epoch and attempt | inherited descriptor | REQ-AUTH-007, REQ-PROTO-002 |
+| Credential instance to `authd` | one password frame per attempt | inherited descriptor bound by `authd` to the active lock epoch and attempt | REQ-AUTH-007, REQ-PROTO-002 |
 | `authd` to compositor | one-use verdict | inherited descriptor | REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-004 |
 | `authd` to `pwcheck` | socket activation across the root boundary | systemd | REQ-AUTH-005, REQ-AUTH-006 |
 | Bridge to system bus | D-Bus | bus policy | REQ-AUTH-011, REQ-AUTH-012, REQ-LOCK-017 |
@@ -101,6 +101,23 @@ flowchart LR
 | Host to agent sandbox | namespaces, egress gate, the agent's own compositor | the launcher | REQ-SBX-001 to REQ-SBX-006, REQ-AGENT-002 |
 | Devices to compositor | logind hands over input and DRM | logind session | REQ-INPUT-001, REQ-OPS-001, REQ-OPS-002 |
 | User to machine | reserved strip, reveal gesture, physical devices | device provenance | REQ-TRUST-003, REQ-TRUST-004, REQ-TRUST-005 |
+
+An `authd` instance serves one inherited compositor connection and exits on
+disconnect; it does not reconnect. It remembers the last accepted `(epoch,
+attempt)` even after clearing the active attempt and rejects equal or older
+challenges. It accepts a credential only on the fresh inherited channel named
+by the accepted challenge, bound to the full challenge (compositor instance,
+session, epoch and attempt). The password frame does not carry that binding.
+`lock/ui` sends one frame and closes the write side. Before dispatch, `authd`
+must check for EOF and confirm the binding is still active. Cancellation,
+replacement or disconnect invalidates the channel. An accepted challenge may
+start at most one credential check (REQ-AUTH-018, REQ-AUTH-019).
+
+`authd` sends one credential frame to `pwcheck` and closes the write side.
+`pwcheck` must reject incomplete frames and trailing bytes before calling PAM.
+Both exchanges require an absolute deadline, including the end-of-request check;
+an I/O timeout per read does not bound the exchange. The frame codec alone
+provides neither channel identity nor attempt admission.
 
 ## Ordinary client versus unrestricted same-user code
 
