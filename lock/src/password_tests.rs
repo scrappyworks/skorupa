@@ -169,3 +169,78 @@ fn req_auth_007_frame_reader_leaves_end_of_request_to_the_transport() {
     assert_eq!(source, b"tail");
     assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
 }
+
+#[test]
+fn req_auth_006_one_shot_request_refuses_trailing_bytes_before_consume() {
+    let mut buffer = dirty_buffer();
+    let mut source: &[u8] = b"\x08\0\0\0\x01\x03sampletail";
+    assert_eq!(
+        buffer.read_request_with(&mut source, |_| panic!("trailing bytes reached consumer")),
+        Err(PasswordIoError::Wire(password::Error::TrailingBytes))
+    );
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
+
+#[test]
+fn req_auth_006_half_closed_socket_yields_one_complete_request() {
+    let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+    receiver
+        .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .unwrap();
+    sender.write_all(FRAME).unwrap();
+    sender.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut buffer = dirty_buffer();
+    buffer
+        .read_request_with(&mut receiver, |password| {
+            assert_eq!(password.as_bytes(), b"sample");
+        })
+        .unwrap();
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
+
+#[test]
+fn req_auth_006_one_shot_request_propagates_end_of_request_timeout() {
+    struct UntilDeadline<'a>(&'a [u8]);
+    impl Read for UntilDeadline<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                Err(ErrorKind::TimedOut.into())
+            } else {
+                self.0.read(out)
+            }
+        }
+    }
+    let mut source = UntilDeadline(FRAME);
+    let mut buffer = dirty_buffer();
+    assert_eq!(
+        buffer.read_request_with(&mut source, |_| panic!(
+            "unchecked request reached consumer"
+        )),
+        Err::<(), _>(PasswordIoError::Io(ErrorKind::TimedOut))
+    );
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
+
+#[test]
+fn req_auth_006_interrupted_eof_probe_is_not_retried() {
+    struct InterruptedOnce<'a>(&'a [u8], bool);
+    impl Read for InterruptedOnce<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() && !self.1 {
+                self.1 = true;
+                return Err(ErrorKind::Interrupted.into());
+            }
+            self.0.read(out)
+        }
+    }
+    let mut source = InterruptedOnce(FRAME, false);
+    let mut buffer = dirty_buffer();
+    assert_eq!(
+        buffer.read_request_with(&mut source, |_| panic!(
+            "unchecked request reached consumer"
+        )),
+        Err::<(), _>(PasswordIoError::Io(ErrorKind::Interrupted))
+    );
+    assert!(source.1);
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
