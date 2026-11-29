@@ -1,0 +1,171 @@
+use std::io::{Cursor, Error, ErrorKind, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use skorupa_protocol::password::{self, MAX_FRAME_LEN, MAX_PASSWORD_LEN, Password};
+
+use super::{PasswordBuffer, PasswordIoError};
+
+const FRAME: &[u8] = b"\x08\0\0\0\x01\x03sample";
+
+fn dirty_buffer() -> PasswordBuffer {
+    PasswordBuffer([0xa5; MAX_FRAME_LEN])
+}
+
+#[test]
+fn req_auth_007_read_and_write_erase_the_whole_buffer() {
+    let mut buffer = dirty_buffer();
+    let mut sink = Vec::new();
+    let mut outgoing = dirty_buffer();
+    let mut input = FRAME;
+    buffer
+        .read_with(&mut input, |password| {
+            assert_eq!(password.as_bytes(), b"sample");
+            outgoing.write_to(&mut sink, &password).unwrap();
+        })
+        .unwrap();
+    assert_eq!(sink, FRAME);
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+    assert_eq!(outgoing.0, [0; MAX_FRAME_LEN]);
+}
+
+#[test]
+fn req_auth_007_read_prefix_only_when_over_limit() {
+    let mut input = Cursor::new(b"\xfd\x01\0\0do-not-read"); // 509-byte body
+    let mut buffer = dirty_buffer();
+    assert_eq!(
+        buffer.read_with(&mut input, |_| panic!("rejected frame reached consumer")),
+        Err::<(), _>(PasswordIoError::Wire(password::Error::TooLong))
+    );
+    assert_eq!(input.position(), 4);
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
+
+#[test]
+fn req_auth_007_partial_input_and_output_failures_erase_the_buffer() {
+    struct Failing {
+        written: usize,
+        kind: ErrorKind,
+    }
+    impl Write for Failing {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.written == 0 {
+                let count = bytes.len().min(8);
+                self.written = count;
+                Ok(count)
+            } else {
+                let kind = std::mem::replace(&mut self.kind, ErrorKind::Other);
+                Err(Error::new(kind, "fixture canary from an I/O error"))
+            }
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    for cut in 0..FRAME.len() {
+        let mut buffer = dirty_buffer();
+        let mut truncated = &FRAME[..cut];
+        assert_eq!(
+            buffer.read_with(&mut truncated, |_| panic!(
+                "truncated frame reached consumer"
+            )),
+            Err::<(), _>(PasswordIoError::Io(ErrorKind::UnexpectedEof))
+        );
+        assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+    }
+
+    let password = Password::new(b"sample").unwrap();
+    for kind in [ErrorKind::Other, ErrorKind::Interrupted] {
+        let mut buffer = dirty_buffer();
+        let mut sink = Failing { written: 0, kind };
+        let failure = buffer.write_to(&mut sink, &password).unwrap_err();
+        assert_eq!(sink.written, 8);
+        assert_eq!(failure, PasswordIoError::Io(kind));
+        assert!(!format!("{failure:?}: {failure}").contains("fixture canary"));
+        assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+    }
+}
+
+#[test]
+fn req_auth_007_interrupted_partial_read_erases_the_buffer() {
+    struct Interrupted<'a> {
+        bytes: &'a [u8],
+        interrupted: bool,
+    }
+    impl Read for Interrupted<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.bytes.is_empty() && !self.interrupted {
+                self.interrupted = true;
+                return Err(ErrorKind::Interrupted.into());
+            }
+            self.bytes.read(out)
+        }
+    }
+    let mut buffer = dirty_buffer();
+    let mut input = Interrupted {
+        bytes: &FRAME[..8],
+        interrupted: false,
+    };
+    assert_eq!(
+        buffer.read_with(&mut input, |_| panic!("interrupted frame reached consumer")),
+        Err::<(), _>(PasswordIoError::Io(ErrorKind::Interrupted))
+    );
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
+
+#[test]
+fn req_auth_007_consumer_unwind_erases_the_buffer() {
+    let mut buffer = dirty_buffer();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut input = FRAME;
+        let _ = buffer.read_with(&mut input, |_| panic!("fixture unwind"));
+    }));
+    assert_eq!(
+        result.unwrap_err().downcast_ref::<&str>(),
+        Some(&"fixture unwind")
+    );
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
+
+#[test]
+fn req_auth_007_maximum_frame_crosses_a_private_socket() {
+    let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+    let secret = [0xfe; MAX_PASSWORD_LEN];
+    let mut buffer = dirty_buffer();
+    buffer
+        .write_to(&mut sender, &Password::new(&secret).unwrap())
+        .unwrap();
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+    drop(sender);
+    buffer
+        .read_with(&mut receiver, |password| {
+            assert_eq!(password.as_bytes(), &secret);
+        })
+        .unwrap();
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
+
+#[test]
+fn req_auth_007_malformed_frame_is_wiped_without_consuming_a_password() {
+    let mut buffer = dirty_buffer();
+    let mut source: &[u8] = b"\x08\0\0\0\x01\x03sam\0le";
+    assert_eq!(
+        buffer.read_with(&mut source, |_| panic!("malformed frame reached consumer")),
+        Err::<(), _>(PasswordIoError::Wire(password::Error::ContainsNul))
+    );
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
+
+#[test]
+fn req_auth_007_frame_reader_leaves_end_of_request_to_the_transport() {
+    let mut buffer = dirty_buffer();
+    let mut source: &[u8] = b"\x08\0\0\0\x01\x03sampletail";
+    buffer
+        .read_with(&mut source, |password| {
+            assert_eq!(password.as_bytes(), b"sample");
+        })
+        .unwrap();
+    assert_eq!(source, b"tail");
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
