@@ -83,7 +83,8 @@ impl PasswordBuffer {
 
     /// Consumes a single password request only after the sender closes its
     /// write side. Use a channel with an absolute deadline covering the entire
-    /// exchange, including this EOF check. Do not reuse the channel.
+    /// exchange, including this EOF check. A zero-byte read into a nonempty
+    /// buffer must mean terminal EOF. Do not reuse the channel.
     ///
     /// # Errors
     ///

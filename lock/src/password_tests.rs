@@ -220,3 +220,27 @@ fn req_auth_006_one_shot_request_propagates_end_of_request_timeout() {
     );
     assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
 }
+
+#[test]
+fn req_auth_006_interrupted_eof_probe_is_not_retried() {
+    struct InterruptedOnce<'a>(&'a [u8], bool);
+    impl Read for InterruptedOnce<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() && !self.1 {
+                self.1 = true;
+                return Err(ErrorKind::Interrupted.into());
+            }
+            self.0.read(out)
+        }
+    }
+    let mut source = InterruptedOnce(FRAME, false);
+    let mut buffer = dirty_buffer();
+    assert_eq!(
+        buffer.read_request_with(&mut source, |_| panic!(
+            "unchecked request reached consumer"
+        )),
+        Err::<(), _>(PasswordIoError::Io(ErrorKind::Interrupted))
+    );
+    assert!(source.1);
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
