@@ -38,7 +38,9 @@ def expect(label: str, service: str, token: str, *, account: bool, allowed: bool
     ).returncode
     # pamtester reports success as 0 and operation failure as 1.
     # A signal or timeout is an error, not evidence of a policy denial.
-    assert status == int(not allowed), (label, operations, status)
+    expected = int(not allowed)
+    if status != expected:
+        raise AssertionError((label, operations, status, expected))
     print(f"{label}: {','.join(operations)} -> {status}")
 
 
