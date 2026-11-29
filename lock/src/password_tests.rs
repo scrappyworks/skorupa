@@ -244,3 +244,40 @@ fn req_auth_006_interrupted_eof_probe_is_not_retried() {
     assert!(source.1);
     assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
 }
+
+#[test]
+fn req_auth_003_expired_socket_deadline_refuses_a_complete_queued_request() {
+    let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+    sender.write_all(FRAME).unwrap();
+    sender.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut buffer = dirty_buffer();
+    assert_eq!(
+        buffer.read_socket_request_with(&receiver, std::time::Instant::now(), |_| {
+            panic!("expired request reached consumer")
+        }),
+        Err::<(), _>(PasswordIoError::Io(ErrorKind::TimedOut))
+    );
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+    // An already expired request did not consume anything from the socket.
+    let mut queued = [0; FRAME.len()];
+    receiver.read_exact(&mut queued).unwrap();
+    assert_eq!(&queued, FRAME);
+}
+
+#[test]
+fn req_auth_003_deadline_reader_preserves_socket_settings() {
+    let (mut sender, receiver) = UnixStream::pair().unwrap();
+    sender.write_all(FRAME).unwrap();
+    sender.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(receiver.read_timeout().unwrap(), None);
+    let mut buffer = dirty_buffer();
+    buffer
+        .read_socket_request_with(
+            &receiver,
+            std::time::Instant::now() + std::time::Duration::from_secs(2),
+            |password| assert_eq!(password.as_bytes(), b"sample"),
+        )
+        .unwrap();
+    assert_eq!(receiver.read_timeout().unwrap(), None);
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}

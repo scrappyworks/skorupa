@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 skorupa-protocol = { path = "../protocol" }
+# Safe access to an absolute kernel timer and per-call nonblocking socket I/O.
+rustix = { version = "1.1.6", default-features = false, features = ["event", "net", "std", "time"] }
 # Volatile zeroing without first-party unsafe code or an allocator feature.
 zeroize = { version = "1.9.2", default-features = false }
 
