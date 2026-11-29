@@ -1,6 +1,7 @@
 //! The only contract between Skorupa processes.
 //!
-//! Every message travels in one frame:
+//! Every message travels in one frame. The control and [password] channels
+//! have separate decoders and size limits:
 //!
 //! ```text
 //! offset  size  field
@@ -18,7 +19,8 @@
 //!   An accepted frame is canonical: it re-encodes to the same bytes, so
 //!   there are no padding bytes, trailing bytes or alternative spellings to
 //!   smuggle data in.
-//! - REQ-PROTO-009: a frame is at most [`MAX_FRAME_LEN`] bytes. The limit is
+//! - REQ-PROTO-009: a control frame is at most [`MAX_FRAME_LEN`] bytes; a
+//!   password frame is at most [`password::MAX_FRAME_LEN`] bytes. The limit is
 //!   checked on the length prefix alone, before the body is read.
 //! - REQ-PROTO-010: a frame of another version is refused whole.
 //! - REQ-PROTO-011: part of a frame is never a message; the error says how
@@ -66,6 +68,7 @@
 )]
 
 mod frame;
+pub mod password;
 mod verdict;
 mod wire;
 
