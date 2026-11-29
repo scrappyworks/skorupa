@@ -1,6 +1,7 @@
 //! The only contract between Skorupa processes.
 //!
-//! Every message travels in one frame:
+//! Every message travels in one frame. The control and [password] channels
+//! have separate decoders and size limits:
 //!
 //! ```text
 //! offset  size  field
@@ -66,6 +67,7 @@
 )]
 
 mod frame;
+pub mod password;
 mod verdict;
 mod wire;
 
