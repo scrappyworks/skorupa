@@ -229,6 +229,8 @@ Lines of Rust code counted by `tokei`, tests included, charged to the component 
 
 - `just check` runs formatting, Clippy with `-D warnings`, tests, `cargo deny` and the budget.
 - `main` changes only through pull requests, squash-merged as "Title (#N)" by `just merge`
-  after `just check-merge` passes on the exact head commit. It runs `just check` and the pinned
-  Nix checks for the Kani proofs and the chosen Quint scenarios.
+  after `just check-merge` passes on the exact head commit. The gate runs the
+  same checks as `just check`, with Rust compilation in Nix, plus the pinned
+  Kani proofs and Quint scenarios. It needs network access for RustSec, not
+  write access to the host Cargo build directory or advisory cache.
 - niri code is ported file by file with its authorship and a record of the source revision.

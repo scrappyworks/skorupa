@@ -140,7 +140,7 @@
         );
 
       # Licenses, bans and sources. Advisories need the RustSec database from
-      # the network, so they run in `just deny`, outside the sandbox.
+      # the network, so the merge gate checks them outside the sandbox.
       deny =
         args:
         craneLib.cargoDeny (
@@ -242,6 +242,16 @@
 
         main = lintAndTest main;
         compositor = lintAndTest compositor;
+
+        lint-fuzz = craneLib.mkCargoDerivation (
+          fuzz
+          // {
+            pnameSuffix = "-lint";
+            cargoArtifacts = null;
+            doInstallCargoArtifacts = false;
+            buildPhaseCargoCommand = "cargo clippy --locked --all-targets -- -D warnings";
+          }
+        );
 
         deny-main = deny main;
         deny-compositor = deny compositor;
