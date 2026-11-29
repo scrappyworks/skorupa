@@ -2,10 +2,15 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Instant;
 
 use skorupa_protocol::PREFIX_LEN;
 use skorupa_protocol::password::{self, MAX_FRAME_LEN, Password};
 use zeroize::{Zeroize, Zeroizing};
+
+mod deadline;
+use deadline::DeadlineRead;
 
 /// Scratch storage for one password frame at a time. The entire buffer is
 /// wiped after each operation, including error returns and unwinding panics.
@@ -96,13 +101,26 @@ impl PasswordBuffer {
         consume: impl FnOnce(Password<'_>) -> T,
     ) -> Result<T, PasswordIoError> {
         let guard = Wipe(&mut self.0);
-        let password = read_frame(guard.0, source)?;
-        // Extra data can itself contain secret bytes, even on a bad request.
-        let mut extra = Zeroizing::new([0]);
-        if source.read(&mut *extra)? != 0 {
-            return Err(password::Error::TrailingBytes.into());
-        }
-        Ok(consume(password))
+        read_request(guard.0, source, consume)
+    }
+
+    /// Reads a one-shot request before `deadline`, without changing socket
+    /// settings. The prefix, body and EOF share one absolute kernel timer.
+    /// The caller must be the exclusive reader and retire the channel after
+    /// the request. The deadline covers reading, not the `consume` callback.
+    ///
+    /// # Errors
+    ///
+    /// Returns a frame or I/O error without calling `consume`. A socket read
+    /// timeout is reported as [`io::ErrorKind::TimedOut`].
+    pub fn read_socket_request_with<T>(
+        &mut self,
+        source: &UnixStream,
+        deadline: Instant,
+        consume: impl FnOnce(Password<'_>) -> T,
+    ) -> Result<T, PasswordIoError> {
+        let guard = Wipe(&mut self.0);
+        read_request(guard.0, &mut DeadlineRead::new(source, deadline)?, consume)
     }
 
     /// Encodes and writes one frame. The caller owns the transport deadline
@@ -124,6 +142,20 @@ impl PasswordBuffer {
         write_all_no_retry(destination, &guard.0[..length])?;
         Ok(())
     }
+}
+
+fn read_request<T>(
+    bytes: &mut [u8; MAX_FRAME_LEN],
+    source: &mut impl Read,
+    consume: impl FnOnce(Password<'_>) -> T,
+) -> Result<T, PasswordIoError> {
+    let password = read_frame(bytes, source)?;
+    // Extra data can itself contain secret bytes, even on a bad request.
+    let mut extra = Zeroizing::new([0]);
+    if source.read(&mut *extra)? != 0 {
+        return Err(password::Error::TrailingBytes.into());
+    }
+    Ok(consume(password))
 }
 
 fn read_frame<'a>(
