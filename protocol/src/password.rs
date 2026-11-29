@@ -160,3 +160,6 @@ pub fn decode(input: &[u8]) -> Result<Password<'_>, Error> {
     }
     Password::new(payload)
 }
+
+#[cfg(kani)]
+mod proofs;
