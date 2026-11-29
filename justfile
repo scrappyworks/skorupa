@@ -92,9 +92,10 @@ prove-unlock:
 prove-grants:
     cargo kani --manifest-path compositor/Cargo.toml -p skorupa-compositor-core --lib --harness "grant::proofs::" --output-format terse
 
-# REQ-OPS-010 and REQ-OPS-011: run the chosen Quint model and both Kani suites before merging.
-check-merge: check
-    {{ nix }} build --no-link .#checks.x86_64-linux.proof-protocol .#checks.x86_64-linux.proof-core .#checks.x86_64-linux.quint-scenarios
+# Run the same checks as `check`, but compile in Nix rather than writing to a
+# host Cargo build directory. REQ-OPS-010/011 add pinned Quint and Kani checks.
+check-merge: budget req-lint fuzz-smoke-config
+    bash scripts/check-merge.sh {{ deny_flags }}
 
 # Everything available in the Nix development shell.
 check-all: check flake-check
