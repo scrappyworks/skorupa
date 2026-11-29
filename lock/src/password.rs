@@ -28,7 +28,7 @@ impl Drop for Wipe<'_> {
 
 // Each successful call advances by at least one byte. In particular, do not
 // retry Interrupted indefinitely with a partially filled secret buffer.
-fn read_exact(source: &mut impl Read, mut out: &mut [u8]) -> io::Result<()> {
+fn read_exact_no_retry(source: &mut impl Read, mut out: &mut [u8]) -> io::Result<()> {
     while !out.is_empty() {
         let count = source.read(out)?;
         if count == 0 {
@@ -39,7 +39,7 @@ fn read_exact(source: &mut impl Read, mut out: &mut [u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn write_all(destination: &mut impl Write, mut data: &[u8]) -> io::Result<()> {
+fn write_all_no_retry(destination: &mut impl Write, mut data: &[u8]) -> io::Result<()> {
     while !data.is_empty() {
         let count = destination.write(data)?;
         if count == 0 {
@@ -82,9 +82,9 @@ impl PasswordBuffer {
             .0
             .split_first_chunk_mut::<PREFIX_LEN>()
             .ok_or(password::Error::Truncated { needed: PREFIX_LEN })?;
-        read_exact(source, prefix)?;
+        read_exact_no_retry(source, prefix)?;
         let length = password::frame_len(*prefix)?;
-        read_exact(source, &mut rest[..length - PREFIX_LEN])?;
+        read_exact_no_retry(source, &mut rest[..length - PREFIX_LEN])?;
         let password = password::decode(&guard.0[..length])?;
         Ok(consume(password))
     }
@@ -105,7 +105,7 @@ impl PasswordBuffer {
     ) -> Result<(), PasswordIoError> {
         let guard = Wipe(&mut self.0);
         let length = password.encode(guard.0)?;
-        write_all(destination, &guard.0[..length])?;
+        write_all_no_retry(destination, &guard.0[..length])?;
         Ok(())
     }
 }
