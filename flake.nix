@@ -226,6 +226,8 @@
 
         vm-logind = import ./tests/vm/logind.nix { inherit pkgs; };
 
+        vm-pam-oracle = import ./tests/vm/pam-oracle.nix { inherit pkgs; };
+
         vm-session = import ./tests/vm/session.nix {
           inherit pkgs;
           compositor = vmCompositor;
