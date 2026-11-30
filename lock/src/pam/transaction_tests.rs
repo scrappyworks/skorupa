@@ -21,6 +21,7 @@ enum Identity {
     Expected,
     Missing,
     Mangled,
+    ReadError,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -120,6 +121,7 @@ impl Transaction for Scripted<'_> {
         Ok(match scripted {
             Identity::Expected => Some(USER.into()),
             Identity::Missing => None,
+            Identity::ReadError => return Err(OperationError::Unavailable),
             // This value would match USER after lossy UTF-8 conversion.
             Identity::Mangled => Some(OsString::from_vec(b"fixture-user\xff".to_vec())),
         })
@@ -198,7 +200,7 @@ fn req_auth_003_pam_errors_fail_closed_and_started_transactions_end_once() {
         ),
         (
             Call::User,
-            Rejection::AuthenticationUser,
+            Rejection::AuthenticationUserRead(OperationError::Unavailable),
             &[Call::Start, Call::Authenticate, Call::User, Call::End],
         ),
         (
@@ -253,6 +255,34 @@ fn req_auth_005_identity_mismatch_or_absence_at_either_stage_denies() {
         assert_eq!(run(&mut account), Err(Rejection::AccountUser));
         assert_eq!(*account.calls.borrow(), COMPLETE);
     }
+}
+
+#[test]
+fn req_auth_003_identity_read_errors_are_distinct_from_mismatches() {
+    let mut auth = Script {
+        auth_user: Identity::ReadError,
+        ..Script::default()
+    };
+    assert_eq!(
+        run(&mut auth),
+        Err(Rejection::AuthenticationUserRead(
+            OperationError::Unavailable
+        ))
+    );
+    assert_eq!(
+        *auth.calls.borrow(),
+        [Call::Start, Call::Authenticate, Call::User, Call::End]
+    );
+
+    let mut account = Script {
+        account_user: Identity::ReadError,
+        ..Script::default()
+    };
+    assert_eq!(
+        run(&mut account),
+        Err(Rejection::AccountUserRead(OperationError::Unavailable))
+    );
+    assert_eq!(*account.calls.borrow(), COMPLETE);
 }
 
 #[test]
@@ -346,6 +376,20 @@ fn req_auth_003_early_denial_without_a_cleanup_prompt_stays_a_denial() {
         run(&mut script),
         Err(Rejection::Authentication(OperationError::Denied))
     );
+    assert_eq!(
+        *script.calls.borrow(),
+        [Call::Start, Call::Authenticate, Call::End]
+    );
+}
+
+#[test]
+fn req_auth_003_denial_with_an_undelivered_reply_is_a_conversation_failure() {
+    let mut script = Script {
+        fault: Some(Call::Authenticate),
+        auth_conversation: AuthConversation::NoDelivery,
+        ..Script::default()
+    };
+    assert_eq!(run(&mut script), Err(Rejection::Conversation));
     assert_eq!(
         *script.calls.borrow(),
         [Call::Start, Call::Authenticate, Call::End]

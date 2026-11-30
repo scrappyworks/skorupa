@@ -16,9 +16,11 @@ pub enum Rejection {
     Start,
     Authentication(OperationError),
     AuthenticationUser,
+    AuthenticationUserRead(OperationError),
     Conversation,
     Account(OperationError),
     AccountUser,
+    AccountUserRead(OperationError),
     End,
 }
 
@@ -57,7 +59,7 @@ pub trait Transaction {
     /// Read `PAM_USER` without prompting or lossy conversion.
     ///
     /// # Errors
-    /// Returns the mapped item access status.
+    /// Returns the mapped item access status, not a policy denial.
     fn user(&self) -> Result<Option<OsString>, OperationError>;
 
     /// Run `pam_acct_mgmt` once. Do not change expired passwords.
@@ -114,9 +116,11 @@ fn check_started(
         .authenticate()
         .map_err(Rejection::Authentication)?;
     let valid_conversation = authentication.complete();
-    if !transaction
+    if transaction
         .user()
-        .is_ok_and(|value| value.as_deref() == Some(user))
+        .map_err(Rejection::AuthenticationUserRead)?
+        .as_deref()
+        != Some(user)
     {
         return Err(Rejection::AuthenticationUser);
     }
@@ -124,9 +128,11 @@ fn check_started(
         return Err(Rejection::Conversation);
     }
     transaction.account().map_err(Rejection::Account)?;
-    if !transaction
+    if transaction
         .user()
-        .is_ok_and(|value| value.as_deref() == Some(user))
+        .map_err(Rejection::AccountUserRead)?
+        .as_deref()
+        != Some(user)
     {
         return Err(Rejection::AccountUser);
     }
