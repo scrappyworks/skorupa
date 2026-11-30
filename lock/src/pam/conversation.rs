@@ -41,12 +41,12 @@ enum Stage {
 /// before any later PAM operation. Dropping it on error or unwind disables
 /// password responses before transaction cleanup.
 #[must_use]
-pub struct Authentication<'a>(&'a Conversation);
+pub(super) struct Authentication<'a>(&'a Conversation);
 
 impl Authentication<'_> {
     /// Record a successful native authentication, requiring a delivered reply.
     #[must_use]
-    pub fn complete(self) -> bool {
+    pub(super) fn complete(self) -> bool {
         self.0
             .advance(Stage::PasswordDelivered, Stage::AfterAuthentication)
     }
@@ -61,7 +61,7 @@ impl Drop for Authentication<'_> {
 impl Conversation {
     /// Enter the only phase in which a hidden prompt can request the password.
     #[must_use]
-    pub fn begin_authentication(&self) -> Option<Authentication<'_>> {
+    pub(super) fn begin_authentication(&self) -> Option<Authentication<'_>> {
         self.advance(Stage::BeforeAuthentication, Stage::AwaitingPassword)
             .then(|| Authentication(self))
     }
@@ -101,8 +101,12 @@ impl Conversation {
     /// callback error so far. Recheck after PAM finalization before accepting:
     /// a later callback can still latch failure.
     #[must_use]
-    pub fn permits_acceptance(&self) -> bool {
+    pub(super) fn permits_acceptance(&self) -> bool {
         self.0.get() == Stage::AfterAuthentication
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.0.get() == Stage::Failed
     }
 
     fn close_authentication(&self) {
