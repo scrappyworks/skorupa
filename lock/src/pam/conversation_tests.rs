@@ -147,7 +147,14 @@ fn req_auth_007_dropping_the_authentication_scope_disables_password_replies() {
                 assert!(conversation.password_delivered());
             }
         }
-        assert_eq!(conversation.respond(Message::Info), Response::Acknowledge);
+        // Exiting with a requested but undelivered reply is a callback
+        // failure. Exiting before a prompt or after delivery is not.
+        let info = if phase == 1 {
+            Response::Reject
+        } else {
+            Response::Acknowledge
+        };
+        assert_eq!(conversation.respond(Message::Info), info);
         assert_eq!(
             conversation.respond(Message::HiddenPrompt),
             Response::Reject

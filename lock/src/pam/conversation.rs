@@ -106,11 +106,12 @@ impl Conversation {
     }
 
     fn close_authentication(&self) {
-        if matches!(
-            self.0.get(),
-            Stage::AwaitingPassword | Stage::PasswordRequested | Stage::PasswordDelivered
-        ) {
-            self.0.set(Stage::AuthenticationAborted);
+        match self.0.get() {
+            Stage::PasswordRequested => self.callback_failed(),
+            Stage::AwaitingPassword | Stage::PasswordDelivered => {
+                self.0.set(Stage::AuthenticationAborted);
+            }
+            _ => {}
         }
     }
 
