@@ -26,6 +26,10 @@ pkgs.testers.runNixOSTest {
         ${password}
         account requisite ${modules}/pam_deny.so
       '';
+      security.pam.services.skorupa-oracle-fault.text = ''
+        ${password}
+        account requisite ${modules}/pam_debug.so acct=system_err
+      '';
       environment.systemPackages = [ probe ];
     };
 

@@ -56,10 +56,14 @@ To qualify a disposable adapter probe, import `tests/vm/pam-oracle.nix` with
 `{ inherit pkgs; candidate = probePackage; }` using the flake's pinned
 package set. The executable receives `SERVICE USER authenticate [acct_mgmt]`
 and a guest-generated ASCII fixture password on stdin followed by LF. It
-returns 0 for success and 1 for an explicit PAM denial; any other status or
-a timeout fails the check. The guest compares against `pamtester` and checks
-that the probe does not print the fixture password. This interface is only
-for test probes; it is not the worker protocol or a memory-cleanup test.
+reports 0 for success, 1 for policy denial, and 2 for unavailability. The
+guest checks an injected account-module fault must report 2, independently
+of `pamtester`, which uses 1 for any failed operation. Status comparison
+cannot prove the candidate issued particular calls or returned raw PAM codes.
+The guest scans captured stdout/stderr for exact fixture password bytes; it
+does not inspect guest logs or dumps. The harness times out the direct
+probe process; probes must not leave helpers running between cases. This
+interface is only for test probes, not the worker protocol or a memory test.
 
 ## Session lock
 
