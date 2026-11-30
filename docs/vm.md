@@ -65,6 +65,18 @@ does not inspect guest logs or dumps. The harness times out the direct
 probe process; probes must not leave helpers running between cases. This
 interface is only for test probes, not the worker protocol or a memory test.
 
+For a standalone `pwcheck` executable, pass `worker = workerPackage` instead
+of `candidate`. The executable receives the fixture service and user as
+arguments and the connected end of a private Unix stream as stdin. Only the
+binary password frame crosses that stream; the harness keeps the peer open
+and half-closes its write side for complete requests. The executable uses
+`WorkerOutcome` exit codes and must return before the harness's 15-second
+process limit, including on missing EOF. The guest also checks a malformed
+frame, a truncated frame, a second frame, a missing service despite a working
+`other` stack, and a nominal PAM success without a password prompt. Auth-only
+controls run on `pamtester` only. `vm-pam-oracle` itself does not
+supply a worker.
+
 ## Session lock
 
 The lock guest uses the DRM compositor with a scripted broker attached through
