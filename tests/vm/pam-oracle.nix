@@ -1,15 +1,31 @@
-{ pkgs, candidate ? null }:
+{
+  pkgs,
+  candidate ? null,
+  worker ? null,
+}:
+
+assert candidate == null || worker == null;
 
 let
-  candidateArg = pkgs.lib.optionalString (candidate != null) (
-    " " + pkgs.lib.escapeShellArg (pkgs.lib.getExe candidate)
-  );
+  targetArgs =
+    if worker != null then
+      " --worker " + pkgs.lib.escapeShellArg (pkgs.lib.getExe worker)
+    else
+      pkgs.lib.optionalString (candidate != null) (
+        " --candidate " + pkgs.lib.escapeShellArg (pkgs.lib.getExe candidate)
+      );
   probe = pkgs.writeShellScriptBin "skorupa-pam-probe" ''
-    exec ${pkgs.python3}/bin/python ${./pam-probe.py} ${pkgs.pamtester}/bin/pamtester ${pkgs.shadow}/bin${candidateArg}
+    exec ${pkgs.python3}/bin/python ${./pam-probe.py} ${pkgs.pamtester}/bin/pamtester ${pkgs.shadow}/bin${targetArgs}
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = if candidate == null then "skorupa-pam-oracle" else "skorupa-pam-candidate";
+  name =
+    if worker != null then
+      "skorupa-pwcheck"
+    else if candidate != null then
+      "skorupa-pam-candidate"
+    else
+      "skorupa-pam-oracle";
   globalTimeout = 180;
   nodes.machine = { config, ... }:
     let
@@ -18,18 +34,32 @@ pkgs.testers.runNixOSTest {
     in
     {
       users.users.probe = { isNormalUser = true; uid = 1000; };
-      security.pam.services.skorupa-oracle-unix.text = ''
-        ${password}
-        account requisite ${modules}/pam_unix.so
-      '';
-      security.pam.services.skorupa-oracle-deny.text = ''
-        ${password}
-        account requisite ${modules}/pam_deny.so
-      '';
-      security.pam.services.skorupa-oracle-fault.text = ''
-        ${password}
-        account requisite ${modules}/pam_debug.so acct=system_err
-      '';
+      security.pam.services = {
+        skorupa-oracle-unix.text = ''
+          ${password}
+          account requisite ${modules}/pam_unix.so
+        '';
+        skorupa-oracle-deny.text = ''
+          ${password}
+          account requisite ${modules}/pam_deny.so
+        '';
+        skorupa-oracle-fault.text = ''
+          ${password}
+          account requisite ${modules}/pam_debug.so acct=system_err
+        '';
+      }
+      // pkgs.lib.optionalAttrs (worker != null) {
+        skorupa-oracle-no-prompt.text = ''
+          auth requisite ${modules}/pam_debug.so auth=success
+          account requisite ${modules}/pam_unix.so
+        '';
+        # Only the disposable guest has a password-checking fallback. A worker
+        # must reject a missing named stack even when Linux-PAM can fall back.
+        other.text = ''
+          ${password}
+          account requisite ${modules}/pam_unix.so
+        '';
+      };
       environment.systemPackages = [ probe ];
     };
 
