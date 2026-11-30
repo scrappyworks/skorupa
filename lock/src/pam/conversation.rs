@@ -37,8 +37,9 @@ enum Stage {
     Failed,
 }
 
-/// Password responses are disabled when the native authentication call exits,
-/// including on error or unwind before the transaction's drop runs.
+/// The caller must scope this guard to authentication and complete or drop it
+/// before any later PAM operation. Dropping it on error or unwind disables
+/// password responses before transaction cleanup.
 #[must_use]
 pub struct Authentication<'a>(&'a Conversation);
 
@@ -96,8 +97,9 @@ impl Conversation {
         self.advance(Stage::PasswordRequested, Stage::PasswordDelivered)
     }
 
-    /// Check after transaction finalization. This is necessary, not sufficient,
-    /// for acceptance: PAM status and account identity must also be checked.
+    /// Checks that authentication completed with a delivered reply and no
+    /// callback error so far. Recheck after PAM finalization before accepting:
+    /// a later callback can still latch failure.
     #[must_use]
     pub fn permits_acceptance(&self) -> bool {
         self.0.get() == Stage::AfterAuthentication

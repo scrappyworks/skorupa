@@ -43,6 +43,35 @@ fn req_auth_005_missing_extra_and_unsupported_prompts_fail_closed() {
 }
 
 #[test]
+fn req_auth_005_prompt_without_delivery_is_not_authentication() {
+    let conversation = Conversation::default();
+    let authentication = conversation.begin_authentication().unwrap();
+    assert_eq!(
+        conversation.respond(Message::HiddenPrompt),
+        Response::UsePassword
+    );
+    assert!(!authentication.complete());
+    assert!(!conversation.permits_acceptance());
+}
+
+#[test]
+fn req_auth_007_second_hidden_prompt_after_delivery_fails_closed() {
+    let conversation = Conversation::default();
+    let authentication = conversation.begin_authentication().unwrap();
+    assert_eq!(
+        conversation.respond(Message::HiddenPrompt),
+        Response::UsePassword
+    );
+    assert!(conversation.password_delivered());
+    assert_eq!(
+        conversation.respond(Message::HiddenPrompt),
+        Response::Reject
+    );
+    assert!(!authentication.complete());
+    assert!(!conversation.permits_acceptance());
+}
+
+#[test]
 fn req_auth_003_ignored_callback_error_stays_fatal_through_end() {
     for fail_during_auth in [true, false] {
         let conversation = Conversation::default();
