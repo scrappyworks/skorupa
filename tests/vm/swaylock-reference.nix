@@ -10,6 +10,7 @@ let
   '';
   locker = pkgs.writeShellScript "swaylock-reference-lock" ''
     ${pkgs.swaylock}/bin/swaylock --config /dev/null --color 000000 \
+      --indicator-radius 50 --indicator-thickness 10 --font-size 24 \
       --inside-wrong-color ff00ff --ready-fd 3 3>${runtime}/client/lock-ready
     echo "$?" >${runtime}/client/locker-exit
   '';
