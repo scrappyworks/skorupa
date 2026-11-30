@@ -52,6 +52,15 @@ expiry even when password authentication succeeds. The harness generates its
 fixture password inside the guest and passes it through stdin. It is an
 independent reference, not a test of Skorupa's worker or unlock path.
 
+To qualify a disposable adapter probe, import `tests/vm/pam-oracle.nix` with
+`{ inherit pkgs; candidate = probePackage; }` using the flake's pinned
+package set. The executable receives `SERVICE USER authenticate [acct_mgmt]`
+and a guest-generated ASCII fixture password on stdin followed by LF. It
+returns 0 for success and 1 for an explicit PAM denial; any other status or
+a timeout fails the check. The guest compares against `pamtester` and checks
+that the probe does not print the fixture password. This interface is only
+for test probes; it is not the worker protocol or a memory-cleanup test.
+
 ## Session lock
 
 The lock guest uses the DRM compositor with a scripted broker attached through

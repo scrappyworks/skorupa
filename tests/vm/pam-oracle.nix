@@ -1,12 +1,15 @@
-{ pkgs }:
+{ pkgs, candidate ? null }:
 
 let
+  candidateArg = pkgs.lib.optionalString (candidate != null) (
+    " " + pkgs.lib.escapeShellArg (pkgs.lib.getExe candidate)
+  );
   probe = pkgs.writeShellScriptBin "skorupa-pam-probe" ''
-    exec ${pkgs.python3}/bin/python ${./pam-probe.py} ${pkgs.pamtester}/bin/pamtester ${pkgs.shadow}/bin
+    exec ${pkgs.python3}/bin/python ${./pam-probe.py} ${pkgs.pamtester}/bin/pamtester ${pkgs.shadow}/bin${candidateArg}
   '';
 in
 pkgs.testers.runNixOSTest {
-  name = "skorupa-pam-oracle";
+  name = if candidate == null then "skorupa-pam-oracle" else "skorupa-pam-candidate";
   globalTimeout = 180;
   nodes.machine = { config, ... }:
     let

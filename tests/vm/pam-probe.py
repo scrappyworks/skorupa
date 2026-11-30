@@ -1,12 +1,16 @@
 """Independent Linux-PAM reference for the REQ-AUTH-005 VM fixtures."""
 
+import os
 from pathlib import Path
 import secrets
+import selectors
 import subprocess
 import sys
+import time
 
 pamtester = sys.argv[1]
 shadow = Path(sys.argv[2])
+candidate = sys.argv[3] if len(sys.argv) > 3 else None
 user = "probe"
 unix = "skorupa-oracle-unix"
 deny = "skorupa-oracle-deny"
@@ -41,8 +45,56 @@ def expect(label: str, service: str, token: str, *, account: bool, allowed: bool
     expected = int(not allowed)
     if status != expected:
         raise AssertionError((label, operations, status, expected))
-    print(f"{label}: {','.join(operations)} -> {status}")
+    if candidate is None:
+        print(f"{label}: {','.join(operations)} -> {status}")
+        return
 
+    expect_candidate(service, operations, token.encode("ascii"), label, expected)
+    print(f"{label}: {','.join(operations)} -> oracle={status}, candidate={expected}")
+
+
+def expect_candidate(service, operations, token, label, expected):
+    # Merge the streams only for the canary check. Never copy them to the VM log.
+    # Bound output as well as elapsed time even when the probe misbehaves.
+    limit = 4096
+    deadline = time.monotonic() + 15
+    output = bytearray()
+    with subprocess.Popen(
+        [candidate, service, user, *operations],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    ) as trial:
+        try:
+            trial.stdin.write(token + b"\n")
+            trial.stdin.close()
+            with selectors.DefaultSelector() as selector:
+                selector.register(trial.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise AssertionError((label, operations, "candidate timeout"))
+                    chunk = os.read(trial.stdout.fileno(), limit + 1 - len(output))
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                    if len(output) > limit:
+                        raise AssertionError((label, operations, "candidate output limit"))
+            status = trial.wait(timeout=max(0, deadline - time.monotonic()))
+        finally:
+            if trial.poll() is None:
+                trial.kill()
+    if token in output:
+        raise AssertionError("candidate output contained the fixture secret")
+    # Only an explicit 1 counts as denial. A signal, unavailable adapter or
+    # unexpected status is a fixture failure, even for a negative case.
+    if status != expected:
+        raise AssertionError((label, operations, status, expected))
+
+# Missing services must not fall back to PAM's `other` stack.
+for service in (unix, deny):
+    if not (Path("/etc/pam.d") / service).is_file():
+        raise AssertionError(("missing fixture service", service))
 
 password = secrets.token_hex(16)
 change("chpasswd", data=f"{user}:{password}\n")
