@@ -26,7 +26,9 @@ pkgs.testers.runNixOSTest {
       "skorupa-pam-candidate"
     else
       "skorupa-pam-oracle";
-  globalTimeout = 180;
+  # The guest boots before running serial setup, oracle and optional target
+  # commands. Each command may use up to 15 seconds (13 base, 27 with worker).
+  globalTimeout = if candidate != null || worker != null then 600 else 300;
   nodes.machine = { config, ... }:
     let
       modules = "${config.security.pam.package}/lib/security";

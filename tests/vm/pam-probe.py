@@ -155,13 +155,13 @@ expect(
 if mode == "--worker":
     secret = password.encode("ascii")
     valid = frame(secret)
-    for label, request, eof in (
-        ("invalid version", valid[:4] + b"\xff" + valid[5:], True),
-        ("premature EOF", valid[:-1], True),
-        ("second request", valid + valid, True),
-        ("missing EOF", valid, False),
+    for label, request, eof, canaries in (
+        ("invalid version", valid[:4] + b"\xff" + valid[5:], True, (secret,)),
+        ("premature EOF", valid[:-1], True, (secret, secret[:-1])),
+        ("second request", valid + valid, True, (secret,)),
+        ("missing EOF", valid, False, (secret,)),
     ):
-        expect_process(unix, [], request, label, Outcome.UNAVAILABLE, (secret,), eof=eof)
+        expect_process(unix, [], request, label, Outcome.UNAVAILABLE, canaries, eof=eof)
         print(f"{label}: worker={Outcome.UNAVAILABLE.value}")
     absent = "skorupa-oracle-missing"
     if (Path("/etc/pam.d") / absent).exists():
