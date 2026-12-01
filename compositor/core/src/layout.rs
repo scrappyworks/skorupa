@@ -365,6 +365,11 @@ impl Layout {
         self.overview
     }
 
+    #[must_use]
+    pub fn switcher_open(&self) -> bool {
+        self.switcher.is_some()
+    }
+
     /// The open switcher: its candidates in order, and the selected one.
     #[must_use]
     pub fn switcher(&self) -> Option<(Vec<WindowId>, WindowId)> {

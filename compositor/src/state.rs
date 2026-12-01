@@ -23,7 +23,7 @@ use smithay::backend::renderer::utils::{
 };
 use smithay::backend::renderer::{ImportMemWl, buffer_dimensions};
 use smithay::desktop::utils::{OutputPresentationFeedback, output_update};
-use smithay::input::keyboard::{FilterResult, KeyboardSource, XkbConfig, keysyms};
+use smithay::input::keyboard::{FilterResult, KeyboardSource, ModifiersState, XkbConfig, keysyms};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -55,6 +55,8 @@ use crate::layout::{Layout, WindowId, WorkspaceLayout};
 
 /// `CLOCK_MONOTONIC`: the clock that `now` and all presentation times are on.
 const PRESENTATION_CLOCK: u32 = 1;
+// One slot per held shortcut key (nine workspace digits plus the switcher keys).
+const MAX_SHORTCUT_KEYS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
@@ -181,7 +183,7 @@ pub struct State {
     /// What the layout last said: shown windows, bottom to top.
     pub(crate) placements: Vec<Placement>,
     focus: Option<WindowId>,
-    workspace_keys: [Option<u32>; 9],
+    shortcut_keys: [Option<u32>; MAX_SHORTCUT_KEYS],
     session_visible: bool,
     pub(crate) session_lock: Option<crate::session_lock::SessionLock>,
 
@@ -244,7 +246,7 @@ impl State {
             layout: WorkspaceLayout::new(config.output_size.0, config.output_size.1),
             placements: Vec::new(),
             focus: None,
-            workspace_keys: [None; 9],
+            shortcut_keys: [None; MAX_SHORTCUT_KEYS],
             session_visible: true,
             session_lock: None,
             pacer: FramePacer::new(interval, config.flip_timeout),
@@ -292,7 +294,10 @@ impl State {
             if let Some(keyboard) = self.seat.get_keyboard() {
                 keyboard.release_source(self, KeyboardSource::MAIN);
             }
-            self.workspace_keys = [None; 9];
+            self.shortcut_keys = [None; MAX_SHORTCUT_KEYS];
+            if self.layout.switcher_open() {
+                self.layout_event(Event::SwitcherCancel);
+            }
         }
         self.queue_redraw();
     }
@@ -405,42 +410,87 @@ impl State {
             KeyState::Released
         };
         let time = InputTime::from_micros(u64::try_from(time.as_micros()).unwrap_or(u64::MAX));
-        let selected = keyboard.input(
+        let mut action = None;
+        keyboard.input(
             self,
             keycode.into(),
             state,
             SERIAL_COUNTER.next_serial(),
             time,
             |state, modifiers, symbols| {
-                if let Some(held) = state
-                    .workspace_keys
-                    .iter_mut()
-                    .find(|held| **held == Some(keycode))
-                {
-                    if !pressed {
-                        *held = None;
-                    }
-                    return FilterResult::Intercept(None);
-                }
-
-                let symbol = symbols.modified_sym().raw();
-                if pressed
-                    && modifiers.logo
-                    && !modifiers.ctrl
-                    && !modifiers.alt
-                    && !modifiers.shift
-                    && (keysyms::KEY_1..=keysyms::KEY_9).contains(&symbol)
-                {
-                    let index = (symbol - keysyms::KEY_1) as usize;
-                    state.workspace_keys[index] = Some(keycode);
-                    FilterResult::Intercept(Some(index))
-                } else {
-                    FilterResult::Forward
-                }
+                let (filter, event) =
+                    state.shortcut(keycode, pressed, modifiers, symbols.modified_sym().raw());
+                action = event;
+                filter
             },
         );
-        if let Some(Some(index)) = selected {
-            self.layout_event(Event::WorkspaceIndex(index));
+        // Forward the last modifier's release before confirming so the old
+        // client gets the matching release and the new one sees cleared modifiers.
+        if let Some(action) = action {
+            if matches!(action, Event::WorkspaceIndex(_)) && self.layout.switcher_open() {
+                self.layout_event(Event::SwitcherCancel);
+            }
+            self.layout_event(action);
+        }
+    }
+
+    /// REQ-INPUT-004: suppress releases by physical key even after a binding
+    /// changes focus, modifier state or mode.
+    fn shortcut(
+        &mut self,
+        keycode: u32,
+        pressed: bool,
+        modifiers: &ModifiersState,
+        symbol: u32,
+    ) -> (FilterResult<()>, Option<Event>) {
+        let switcher = self.layout.switcher_open();
+        let other_modifier = modifiers.ctrl
+            || modifiers.logo
+            || modifiers.iso_level3_shift
+            || modifiers.iso_level5_shift;
+        if !pressed {
+            let action = (switcher && !modifiers.alt && !modifiers.shift && !other_modifier)
+                .then_some(Event::SwitcherCommit);
+            if let Some(held) = self
+                .shortcut_keys
+                .iter_mut()
+                .find(|held| **held == Some(keycode))
+            {
+                *held = None;
+                return (FilterResult::Intercept(()), action);
+            }
+            return (FilterResult::Forward, action);
+        }
+
+        let action = match symbol {
+            keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab if modifiers.alt && !other_modifier => {
+                Some(Event::SwitcherStep {
+                    same_app: false,
+                    reverse: modifiers.shift,
+                })
+            }
+            keysyms::KEY_Escape if switcher => Some(Event::SwitcherCancel),
+            keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_space if switcher => {
+                Some(Event::SwitcherCommit)
+            }
+            keysyms::KEY_1..=keysyms::KEY_9
+                if modifiers.logo && !modifiers.ctrl && !modifiers.alt && !modifiers.shift =>
+            {
+                Some(Event::WorkspaceIndex((symbol - keysyms::KEY_1) as usize))
+            }
+            _ => None,
+        };
+        let Some(action) = action else {
+            return (FilterResult::Forward, None);
+        };
+        // The default keymap fits in the fixed set. If a custom keymap makes
+        // more slots necessary, leave that key untouched rather than suppress
+        // a press whose release could then reach a client.
+        if let Some(slot) = self.shortcut_keys.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(keycode);
+            (FilterResult::Intercept(()), Some(action))
+        } else {
+            (FilterResult::Forward, None)
         }
     }
 
