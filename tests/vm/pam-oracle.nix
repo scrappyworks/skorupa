@@ -68,6 +68,7 @@ pkgs.testers.runNixOSTest {
         # Only the disposable guest has a password-checking fallback. A worker
         # must reject a missing named stack even when Linux-PAM can fall back.
         other.text = ''
+          auth requisite ${modules}/pam_exec.so quiet type=auth ${markAuth}
           ${password}
           account requisite ${modules}/pam_unix.so
         '';
