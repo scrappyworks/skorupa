@@ -10,10 +10,13 @@ use rustix::time::{
     timerfd_create, timerfd_settime,
 };
 
-pub(super) struct DeadlineRead<'a> {
+type Wait = fn(&mut [PollFd<'_>]) -> io::Result<()>;
+
+pub(super) struct DeadlineRead<'a, W = Wait> {
     source: &'a UnixStream,
     deadline: Instant,
     timer: OwnedFd,
+    wait: W,
 }
 
 impl<'a> DeadlineRead<'a> {
@@ -35,7 +38,38 @@ impl<'a> DeadlineRead<'a> {
             source,
             deadline,
             timer,
+            wait: wait_for_input,
         })
+    }
+}
+
+fn wait_for_input(events: &mut [PollFd<'_>]) -> io::Result<()> {
+    poll(events, None)?;
+    Ok(())
+}
+
+impl<W: FnMut(&mut [PollFd<'_>]) -> io::Result<()>> Read for DeadlineRead<'_, W> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let mut events = [
+            PollFd::new(&self.timer, PollFlags::IN),
+            PollFd::new(self.source, PollFlags::IN),
+        ];
+        // Only the absolute timer sets the wait limit. An interrupt is an
+        // error, not a reason to start another wait.
+        (self.wait)(&mut events)?;
+        if !events[0].revents().is_empty() || Instant::now() >= self.deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        // Read without mutating the socket flags; even unexpected loss of
+        // readiness cannot turn this into another blocking operation.
+        let (_, count) = recv(self.source, out, RecvFlags::DONTWAIT)?;
+        if Instant::now() >= self.deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(count)
     }
 }
 
@@ -51,37 +85,47 @@ fn arm(timer: &OwnedFd, at: Timespec) -> io::Result<()> {
     Ok(())
 }
 
-impl Read for DeadlineRead<'_> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() {
-            return Ok(0);
-        }
-        let mut events = [
-            PollFd::new(&self.timer, PollFlags::IN),
-            PollFd::new(self.source, PollFlags::IN),
-        ];
-        // Only the absolute timer sets the wait limit. An interrupt is an
-        // error, not a reason to start another wait.
-        poll(&mut events, None)?;
-        if !events[0].revents().is_empty() || Instant::now() >= self.deadline {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        // Read without mutating the socket flags; even unexpected loss of
-        // readiness cannot turn this into another blocking operation.
-        let (_, count) = recv(self.source, out, RecvFlags::DONTWAIT)?;
-        if Instant::now() >= self.deadline {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        Ok(count)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::password::PasswordBuffer;
+    use std::cell::Cell;
     use std::io::Write;
     use std::net::Shutdown;
     use std::time::Duration;
+
+    #[test]
+    fn req_auth_006_waits_for_eof_after_the_complete_frame() {
+        let (mut sender, receiver) = UnixStream::pair().unwrap();
+        sender.write_all(b"\x08\0\0\0\x01\x03sample").unwrap();
+        let DeadlineRead {
+            source,
+            deadline,
+            timer,
+            ..
+        } = DeadlineRead::new(&receiver, Instant::now() + Duration::from_secs(30)).unwrap();
+        let closed = Cell::new(false);
+        let mut reader = DeadlineRead {
+            source,
+            deadline,
+            timer,
+            wait: |events: &mut [PollFd<'_>]| {
+                if poll(events, Some(&Timespec::default()))? == 0 {
+                    // The complete frame has been read, but EOF is not ready.
+                    sender.shutdown(Shutdown::Write)?;
+                    closed.set(true);
+                    wait_for_input(events)?;
+                }
+                Ok(())
+            },
+        };
+        PasswordBuffer::default()
+            .read_request_with(&mut reader, |password| {
+                assert!(closed.get());
+                assert_eq!(password.as_bytes(), b"sample");
+            })
+            .unwrap();
+    }
 
     #[test]
     fn req_auth_003_same_kernel_timer_covers_prefix_body_and_eof() {
