@@ -155,14 +155,23 @@ expect(
 if mode == "--worker":
     secret = password.encode("ascii")
     valid = frame(secret)
+    transport = "skorupa-oracle-transport"
+    invoked = Path("/run/skorupa-pam-auth-invoked")
+    invoked.unlink(missing_ok=True)
+    expect_process(transport, [], valid, "auth marker control", Outcome.ACCEPTED, (secret,))
+    if not invoked.is_file():
+        raise AssertionError("the transport fixture's PAM auth marker did not run")
+    invoked.unlink()
     for label, request, eof, canaries in (
         ("invalid version", valid[:4] + b"\xff" + valid[5:], True, (secret,)),
         ("premature EOF", valid[:-1], True, (secret, secret[:-1])),
         ("second request", valid + valid, True, (secret,)),
         ("missing EOF", valid, False, (secret,)),
     ):
-        expect_process(unix, [], request, label, Outcome.UNAVAILABLE, canaries, eof=eof)
-        print(f"{label}: worker={Outcome.UNAVAILABLE.value}")
+        expect_process(transport, [], request, label, Outcome.UNAVAILABLE, canaries, eof=eof)
+        if invoked.exists():
+            raise AssertionError((label, "rejected request reached PAM authentication"))
+        print(f"{label}: worker={Outcome.UNAVAILABLE.value}, PAM auth not invoked")
     absent = "skorupa-oracle-missing"
     if (Path("/etc/pam.d") / absent).exists():
         raise AssertionError("the missing-service test unexpectedly has a service")
