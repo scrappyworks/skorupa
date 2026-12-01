@@ -1551,6 +1551,59 @@ fn req_ux_002_shift_reverses_and_escape_cancels_the_pending_switch() {
 }
 
 #[test]
+fn req_ux_003_alt_grave_switches_only_within_the_app_and_shift_reverses() {
+    const ALT: u32 = 64;
+    const SHIFT: u32 = 50;
+    const GRAVE: u32 = 49;
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    for (workspace, color, app) in [
+        (1, RED, "editor"),
+        (2, GREEN, "editor"),
+        (3, YELLOW, "browser"),
+        (4, BLUE, "editor"),
+    ] {
+        let window = fixture.map(&mut client, color);
+        window.toplevel.set_app_id(app.to_owned());
+        fixture.sync(&mut client);
+        fixture.select_workspace(workspace);
+    }
+    fixture.advance_to(START + HZ_60);
+    fixture.sync(&mut client);
+    client.data.keys.clear();
+    assert_eq!(fixture.color(), BLUE);
+
+    for (key, pressed) in [(ALT, true), (GRAVE, true), (ALT, false), (GRAVE, false)] {
+        fixture.compositor.key(key, pressed, fixture.now);
+    }
+    fixture.advance_to(START + 2 * HZ_60);
+    assert_eq!(fixture.color(), GREEN, "the more recent browser is skipped");
+
+    fixture.select_workspace(4);
+    fixture.advance_to(START + 3 * HZ_60);
+    assert_eq!(fixture.color(), BLUE);
+    for (key, pressed) in [
+        (ALT, true),
+        (SHIFT, true),
+        (GRAVE, true),
+        (GRAVE, false),
+        (ALT, false),
+    ] {
+        fixture.compositor.key(key, pressed, fixture.now);
+    }
+    fixture.advance_to(START + 4 * HZ_60);
+    assert_eq!(fixture.color(), BLUE, "Shift is still held");
+    fixture.compositor.key(SHIFT, false, fixture.now);
+    fixture.advance_to(START + 5 * HZ_60);
+    fixture.sync(&mut client);
+    assert_eq!(fixture.color(), RED, "reverse wraps to the oldest editor");
+    assert!(!client.data.keys.iter().any(|event| matches!(
+        event,
+        Key::Press { key, .. } if *key == GRAVE - 8
+    )));
+}
+
+#[test]
 fn req_ux_002_mru_commits_ordinary_key_use_or_settled_focus() {
     const A: u32 = 38;
     const ALT: u32 = 64;
