@@ -246,6 +246,24 @@ fn req_auth_006_interrupted_eof_probe_is_not_retried() {
 }
 
 #[test]
+fn req_auth_006_socket_without_eof_times_out_instead_of_returning_would_block() {
+    use std::time::{Duration, Instant};
+
+    let (mut sender, receiver) = UnixStream::pair().unwrap();
+    sender.write_all(FRAME).unwrap();
+    let mut buffer = dirty_buffer();
+    assert_eq!(
+        buffer.read_socket_request_with(
+            &receiver,
+            Instant::now() + Duration::from_millis(100),
+            |_| panic!("request without EOF reached consumer"),
+        ),
+        Err::<(), _>(PasswordIoError::Io(ErrorKind::TimedOut))
+    );
+    assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
+}
+
+#[test]
 fn req_auth_003_expired_socket_deadline_refuses_a_complete_queued_request() {
     let (mut sender, mut receiver) = UnixStream::pair().unwrap();
     sender.write_all(FRAME).unwrap();
