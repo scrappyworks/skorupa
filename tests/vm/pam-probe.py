@@ -188,7 +188,7 @@ if mode == "--worker":
     secret = password.encode("ascii")
     valid = frame(secret)
     transport = "skorupa-oracle-transport"
-    invoked = Path("/run/skorupa-pam-auth-invoked")
+    invoked = Path("/run/skorupa-pam-auth-transport")
     invoked.unlink(missing_ok=True)
     expect_process(
         transport, [], valid, "late EOF auth marker control", Outcome.ACCEPTED, (secret,),
@@ -210,6 +210,8 @@ if mode == "--worker":
     absent = "skorupa-oracle-missing"
     if (Path("/etc/pam.d") / absent).exists():
         raise AssertionError("the missing-service test unexpectedly has a service")
+    invoked = Path("/run/skorupa-pam-auth-fallback")
+    invoked.unlink(missing_ok=True)
     expect("oracle fallback control", absent, password, account=False, expected=Outcome.ACCEPTED)
     if not invoked.is_file():
         raise AssertionError("the oracle did not invoke the PAM fallback stack")
@@ -222,8 +224,16 @@ if mode == "--worker":
     no_prompt = "skorupa-oracle-no-prompt"
     if not (Path("/etc/pam.d") / no_prompt).is_file():
         raise AssertionError("the no-prompt test is missing its named service")
+    invoked = Path("/run/skorupa-pam-auth-no-prompt")
+    invoked.unlink(missing_ok=True)
     expect("oracle no-prompt control", no_prompt, password, account=False, expected=Outcome.ACCEPTED)
+    if not invoked.is_file():
+        raise AssertionError("the oracle did not invoke the no-prompt stack")
+    invoked.unlink()
     expect_process(no_prompt, [], valid, "no password prompt", Outcome.UNAVAILABLE, (secret,))
+    if not invoked.is_file():
+        raise AssertionError("worker did not invoke the no-prompt stack")
+    invoked.unlink()
     print(f"no password prompt: worker={Outcome.UNAVAILABLE.value}")
 
 # Negative controls: removing acct_mgmt would turn these into false grants.
