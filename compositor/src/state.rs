@@ -57,6 +57,7 @@ use crate::layout::{Layout, WindowId, WorkspaceLayout};
 const PRESENTATION_CLOCK: u32 = 1;
 // One slot per held shortcut key (nine workspace digits plus the switcher keys).
 const MAX_SHORTCUT_KEYS: usize = 16;
+const FOCUS_SETTLE: Duration = Duration::from_millis(750);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
@@ -183,6 +184,8 @@ pub struct State {
     /// What the layout last said: shown windows, bottom to top.
     pub(crate) placements: Vec<Placement>,
     focus: Option<WindowId>,
+    layout_now: Duration,
+    focus_settle_at: Option<Duration>,
     shortcut_keys: [Option<u32>; MAX_SHORTCUT_KEYS],
     session_visible: bool,
     pub(crate) session_lock: Option<crate::session_lock::SessionLock>,
@@ -246,6 +249,8 @@ impl State {
             layout: WorkspaceLayout::new(config.output_size.0, config.output_size.1),
             placements: Vec::new(),
             focus: None,
+            layout_now: Duration::ZERO,
+            focus_settle_at: None,
             shortcut_keys: [None; MAX_SHORTCUT_KEYS],
             session_visible: true,
             session_lock: None,
@@ -277,6 +282,7 @@ impl State {
             return;
         }
         self.session_visible = visible;
+        self.layout_now = self.layout_now.max(now);
         // Visibility masks activation independently of reducer events. Only
         // the layout's focused window can change activation here.
         let focus = self.layout.focus();
@@ -381,12 +387,31 @@ impl State {
         let focus = focus.filter(|_| self.session_visible);
         if focus != self.focus {
             self.focus = focus;
+            self.focus_settle_at = focus.map(|_| self.layout_now.saturating_add(FOCUS_SETTLE));
             let surface = focus
                 .and_then(|id| self.window_index(id))
                 .map(|index| self.windows[index].toplevel.wl_surface().clone());
             if let Some(keyboard) = self.seat.get_keyboard() {
                 keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
             }
+        }
+    }
+
+    // Focus history has no visible effect by itself. Apply a due settle before
+    // input or Wayland dispatch can change focus, without waking an idle loop.
+    pub(crate) fn advance_layout_clock(&mut self, now: Duration) {
+        self.layout_now = self.layout_now.max(now);
+        if self.focus_settle_at.is_some_and(|at| at <= self.layout_now) {
+            self.commit_focus_usage();
+        }
+    }
+
+    fn commit_focus_usage(&mut self) {
+        if self.focus_settle_at.take().is_some()
+            && let Some(focus) = self.focus
+        {
+            let effects = self.layout.handle(Event::FocusSettled(focus));
+            debug_assert_eq!(effects, []);
         }
     }
 
@@ -401,6 +426,7 @@ impl State {
         if !self.session_visible {
             return;
         }
+        self.advance_layout_clock(time);
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -418,8 +444,13 @@ impl State {
             SERIAL_COUNTER.next_serial(),
             time,
             |state, modifiers, symbols| {
-                let (filter, event) =
-                    state.shortcut(keycode, pressed, modifiers, symbols.modified_sym().raw());
+                let symbol = symbols.modified_sym();
+                let (filter, event) = state.shortcut(keycode, pressed, modifiers, symbol.raw());
+                // Modifier prefixes (Alt/Super by themselves) and swallowed
+                // shortcuts don't count as interaction with the window.
+                if pressed && !symbol.is_modifier_key() && matches!(filter, FilterResult::Forward) {
+                    state.commit_focus_usage();
+                }
                 action = event;
                 filter
             },

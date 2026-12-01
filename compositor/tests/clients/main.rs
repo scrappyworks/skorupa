@@ -1551,6 +1551,45 @@ fn req_ux_002_shift_reverses_and_escape_cancels_the_pending_switch() {
 }
 
 #[test]
+fn req_ux_002_mru_commits_ordinary_key_use_or_settled_focus() {
+    const A: u32 = 38;
+    const ALT: u32 = 64;
+    const TAB: u32 = 23;
+    for (ordinary_press, dwell_ms, expected) in
+        [(false, 749, GREEN), (false, 750, RED), (true, 0, RED)]
+    {
+        let mut fixture = Fixture::new(config());
+        let mut client = fixture.connect();
+        fixture.map(&mut client, RED);
+        fixture.map(&mut client, GREEN);
+        fixture.select_workspace(2);
+        fixture.map(&mut client, BLUE);
+        fixture.select_workspace(3);
+
+        // The initial order is blue, green, red. Revisit red: only typing
+        // to it or dwelling long enough should put it ahead of green.
+        fixture.select_workspace(1);
+        if ordinary_press {
+            fixture.compositor.key(A, true, fixture.now);
+            fixture.compositor.key(A, false, fixture.now);
+        }
+        // No dispatch is needed between focus changes: the compositor is
+        // free to remain idle when there is no visible work.
+        fixture.now += Duration::from_millis(dwell_ms);
+        fixture.select_workspace(3);
+        for (key, pressed) in [(ALT, true), (TAB, true), (TAB, false), (ALT, false)] {
+            fixture.compositor.key(key, pressed, fixture.now);
+        }
+        fixture.advance_to(fixture.now + HZ_60);
+        assert_eq!(
+            fixture.color(),
+            expected,
+            "ordinary press: {ordinary_press}, dwell: {dwell_ms} ms"
+        );
+    }
+}
+
+#[test]
 fn req_ux_002_enter_and_space_confirm_without_waiting_for_alt_release() {
     const ALT: u32 = 64;
     const TAB: u32 = 23;
