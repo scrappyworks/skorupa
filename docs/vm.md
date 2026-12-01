@@ -69,17 +69,19 @@ For a standalone `pwcheck` executable, pass `worker = workerPackage` instead
 of `candidate`. The executable receives the fixture service and user as
 arguments and the connected end of a private Unix stream as stdin. Only the
 binary password frame crosses that stream; the harness keeps the peer open
-and half-closes its write side for complete requests. The VM does not infer
-when the worker attempts its EOF read; a deterministic Rust test exercises
-that boundary with real sockets and releases EOF only at the readiness wait.
+and half-closes its write side for complete requests. The transport control
+sends EOF after the worker reads the frame, without inspecting its bytes.
+The VM does not infer when the worker polls for EOF; a deterministic Rust
+socket test delivers EOF at the readiness wait and a second checks timeout
+rather than an immediate nonblocking error when EOF never arrives.
 The executable uses `WorkerOutcome` exit codes and must return before the
 harness's 15-second process limit, including on missing EOF. The transport
 fixture uses a secret-free PAM auth marker: a complete request must trigger
 it, while a malformed frame, truncated frame, second frame or missing EOF
 must not. This checks authentication dispatch, not `pam_start`; the Rust
 worker test records every backend operation. The guest also checks a missing
-service despite a working `other` stack, and nominal PAM success without a
-password prompt. Auth-only controls run on `pamtester` only.
+service despite a working `other` stack (the marker must remain absent),
+and nominal PAM success without a password prompt. Auth-only controls run on `pamtester` only.
 `vm-pam-oracle` itself does not supply a worker.
 
 ## Session lock

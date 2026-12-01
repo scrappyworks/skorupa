@@ -1,7 +1,9 @@
 """Independent Linux-PAM reference for the REQ-AUTH-005/006 VM fixtures."""
 
+from array import array
 from contextlib import ExitStack
-from enum import IntEnum
+from enum import Enum, IntEnum, auto
+import fcntl
 import os
 from pathlib import Path
 import secrets
@@ -10,6 +12,7 @@ import socket
 import struct
 import subprocess
 import sys
+import termios
 import time
 
 pamtester = sys.argv[1]
@@ -21,6 +24,12 @@ user = "probe"
 unix = "skorupa-oracle-unix"
 deny = "skorupa-oracle-deny"
 fault = "skorupa-oracle-fault"
+
+
+class Eof(Enum):
+    BEFORE_START = auto()
+    AFTER_FRAME = auto()
+    NEVER = auto()
 
 
 class Outcome(IntEnum):
@@ -83,7 +92,28 @@ def frame(token: bytes) -> bytes:
     return struct.pack("<IBB", len(token) + 2, 1, 3) + token
 
 
-def expect_process(service, operations, payload, label, expected, canaries, *, eof=True):
+def finish_frame(peer, source, trial, deadline):
+    # Wait until the worker consumes the frame without copying its bytes.
+    # The Rust deadline tests cover the order of the actual EOF poll.
+    queued = array("i", [0])
+    with selectors.DefaultSelector() as selector:
+        pidfd = os.pidfd_open(trial.pid)
+        try:
+            selector.register(pidfd, selectors.EVENT_READ)
+            while (remaining := deadline - time.monotonic()) > 0:
+                fcntl.ioctl(source, termios.FIONREAD, queued)
+                if queued[0] == 0:
+                    peer.shutdown(socket.SHUT_WR)
+                    return
+                if selector.select(min(remaining, 0.005)):
+                    raise AssertionError("worker exited before reading the frame")
+        finally:
+            os.close(pidfd)
+    raise AssertionError("worker did not read the frame before the deadline")
+
+
+def expect_process(service, operations, payload, label, expected, canaries, *,
+                   eof=Eof.BEFORE_START):
     # Merge the streams only for the canary check. Never copy them to the VM log.
     # Bound output as well as elapsed time even when the executable misbehaves.
     limit = 4096
@@ -97,7 +127,7 @@ def expect_process(service, operations, payload, label, expected, canaries, *, e
             resources.enter_context(stdin)
             peer.settimeout(1)
             peer.sendall(payload)
-            if eof:
+            if eof == Eof.BEFORE_START:
                 peer.shutdown(socket.SHUT_WR)
         trial = resources.enter_context(subprocess.Popen(
             [executable, service, user, *operations],
@@ -107,6 +137,8 @@ def expect_process(service, operations, payload, label, expected, canaries, *, e
         ))
         try:
             if mode == "--worker":
+                if eof == Eof.AFTER_FRAME:
+                    finish_frame(peer, stdin, trial, deadline)
                 stdin.close()
             else:
                 trial.stdin.write(payload)
@@ -158,15 +190,18 @@ if mode == "--worker":
     transport = "skorupa-oracle-transport"
     invoked = Path("/run/skorupa-pam-auth-invoked")
     invoked.unlink(missing_ok=True)
-    expect_process(transport, [], valid, "auth marker control", Outcome.ACCEPTED, (secret,))
+    expect_process(
+        transport, [], valid, "late EOF auth marker control", Outcome.ACCEPTED, (secret,),
+        eof=Eof.AFTER_FRAME,
+    )
     if not invoked.is_file():
         raise AssertionError("the transport fixture's PAM auth marker did not run")
     invoked.unlink()
     for label, request, eof, canaries in (
-        ("invalid version", valid[:4] + b"\xff" + valid[5:], True, (secret,)),
-        ("premature EOF", valid[:-1], True, (secret, secret[:-1])),
-        ("second request", valid + valid, True, (secret,)),
-        ("missing EOF", valid, False, (secret,)),
+        ("invalid version", valid[:4] + b"\xff" + valid[5:], Eof.BEFORE_START, (secret,)),
+        ("premature EOF", valid[:-1], Eof.BEFORE_START, (secret, secret[:-1])),
+        ("second request", valid + valid, Eof.BEFORE_START, (secret,)),
+        ("missing EOF", valid, Eof.NEVER, (secret,)),
     ):
         expect_process(transport, [], request, label, Outcome.UNAVAILABLE, canaries, eof=eof)
         if invoked.exists():
@@ -176,7 +211,12 @@ if mode == "--worker":
     if (Path("/etc/pam.d") / absent).exists():
         raise AssertionError("the missing-service test unexpectedly has a service")
     expect("oracle fallback control", absent, password, account=False, expected=Outcome.ACCEPTED)
+    if not invoked.is_file():
+        raise AssertionError("the oracle did not invoke the PAM fallback stack")
+    invoked.unlink()
     expect_process(absent, [], valid, "missing service", Outcome.UNAVAILABLE, (secret,))
+    if invoked.exists():
+        raise AssertionError("worker invoked the PAM fallback stack")
     print(f"missing service: worker={Outcome.UNAVAILABLE.value}")
 
     no_prompt = "skorupa-oracle-no-prompt"
