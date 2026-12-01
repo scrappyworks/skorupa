@@ -14,6 +14,11 @@ let
       pkgs.lib.optionalString (candidate != null) (
         " --candidate " + pkgs.lib.escapeShellArg (pkgs.lib.getExe candidate)
       );
+  # pam_exec receives no password (no expose_authtok); it records only that
+  # the authentication stack was reached, not whether authentication worked.
+  markAuth = pkgs.writeShellScript "skorupa-pam-mark-auth" ''
+    : > /run/skorupa-pam-auth-invoked
+  '';
   probe = pkgs.writeShellScriptBin "skorupa-pam-probe" ''
     exec ${pkgs.python3}/bin/python ${./pam-probe.py} ${pkgs.pamtester}/bin/pamtester ${pkgs.shadow}/bin${targetArgs}
   '';
@@ -27,7 +32,7 @@ pkgs.testers.runNixOSTest {
     else
       "skorupa-pam-oracle";
   # The guest boots before running serial setup, oracle and optional target
-  # commands. Each command may use up to 15 seconds (13 base, 27 with worker).
+  # commands. Each command may use up to 15 seconds (13 base, 28 with worker).
   globalTimeout = if candidate != null || worker != null then 600 else 300;
   nodes.machine = { config, ... }:
     let
@@ -51,6 +56,11 @@ pkgs.testers.runNixOSTest {
         '';
       }
       // pkgs.lib.optionalAttrs (worker != null) {
+        skorupa-oracle-transport.text = ''
+          auth requisite ${modules}/pam_exec.so quiet type=auth ${markAuth}
+          ${password}
+          account requisite ${modules}/pam_unix.so
+        '';
         skorupa-oracle-no-prompt.text = ''
           auth requisite ${modules}/pam_debug.so auth=success
           account requisite ${modules}/pam_unix.so
