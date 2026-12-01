@@ -128,6 +128,32 @@ mod tests {
     }
 
     #[test]
+    fn req_auth_006_missing_eof_waits_for_the_kernel_deadline() {
+        let (mut sender, receiver) = UnixStream::pair().unwrap();
+        let frame = b"\x08\0\0\0\x01\x03sample";
+        sender.write_all(frame).unwrap();
+        let mut reader =
+            DeadlineRead::new(&receiver, Instant::now() + Duration::from_secs(30)).unwrap();
+        let mut bytes = [0; 12];
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, frame);
+
+        let outcome = crate::password::tests::with_open_write_end(sender, || {
+            // Arm the short test deadline only once the real reader has
+            // consumed the frame. The socket cannot deliver EOF yet.
+            let at = clock_gettime(ClockId::Monotonic)
+                .checked_add(Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 100_000_000,
+                })
+                .unwrap();
+            arm(&reader.timer, at).unwrap();
+            reader.read(&mut [0])
+        });
+        assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
     fn req_auth_003_same_kernel_timer_covers_prefix_body_and_eof() {
         for received in [0, 4, 12] {
             let (mut sender, receiver) = UnixStream::pair().unwrap();

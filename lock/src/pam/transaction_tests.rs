@@ -412,13 +412,20 @@ fn worker_request(
     if eof {
         sender.shutdown(Shutdown::Write).unwrap();
     }
-    crate::pam::check_request(
-        receiver,
-        deadline,
-        script,
-        OsStr::new("fixture-service"),
-        OsStr::new(USER),
-    )
+    let run = || {
+        crate::pam::check_request(
+            receiver,
+            deadline,
+            script,
+            OsStr::new("fixture-service"),
+            OsStr::new(USER),
+        )
+    };
+    if eof {
+        run()
+    } else {
+        crate::password::tests::with_open_write_end(sender, run)
+    }
 }
 
 const REQUEST: &[u8] = b"\x03\0\0\0\x01\x03\xff";

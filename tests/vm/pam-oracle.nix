@@ -17,7 +17,7 @@ let
   # pam_exec receives no password (no expose_authtok); it records only that
   # the authentication stack was reached, not whether authentication worked.
   markAuth = pkgs.writeShellScript "skorupa-pam-mark-auth" ''
-    : > /run/skorupa-pam-auth-invoked
+    : > "/run/skorupa-pam-auth-$1"
   '';
   probe = pkgs.writeShellScriptBin "skorupa-pam-probe" ''
     exec ${pkgs.python3}/bin/python ${./pam-probe.py} ${pkgs.pamtester}/bin/pamtester ${pkgs.shadow}/bin${targetArgs}
@@ -57,18 +57,19 @@ pkgs.testers.runNixOSTest {
       }
       // pkgs.lib.optionalAttrs (worker != null) {
         skorupa-oracle-transport.text = ''
-          auth requisite ${modules}/pam_exec.so quiet type=auth ${markAuth}
+          auth requisite ${modules}/pam_exec.so quiet type=auth ${markAuth} transport
           ${password}
           account requisite ${modules}/pam_unix.so
         '';
         skorupa-oracle-no-prompt.text = ''
+          auth requisite ${modules}/pam_exec.so quiet type=auth ${markAuth} no-prompt
           auth requisite ${modules}/pam_debug.so auth=success
           account requisite ${modules}/pam_unix.so
         '';
         # Only the disposable guest has a password-checking fallback. A worker
         # must reject a missing named stack even when Linux-PAM can fall back.
         other.text = ''
-          auth requisite ${modules}/pam_exec.so quiet type=auth ${markAuth}
+          auth requisite ${modules}/pam_exec.so quiet type=auth ${markAuth} fallback
           ${password}
           account requisite ${modules}/pam_unix.so
         '';
