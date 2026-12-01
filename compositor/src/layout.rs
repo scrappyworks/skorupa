@@ -20,6 +20,10 @@ impl WorkspaceLayout {
         self.0.parent(window)
     }
 
+    pub(crate) fn switcher_open(&self) -> bool {
+        self.0.switcher_open()
+    }
+
     pub(crate) fn new(width: i32, height: i32) -> Self {
         Self(Reducer::new(
             Size {

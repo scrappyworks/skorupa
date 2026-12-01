@@ -41,7 +41,7 @@
 //!
 //! [`Layout::mru`] lists every mapped window, most recently used first. A
 //! window reaches the front on its first focus, on [`Event::FocusSettled`]
-//! (the adapter's 750 ms timer, or a key press that reached the window), when
+//! (after 750 ms of focus, or on an ordinary key press reaching the window), when
 //! the switcher opens while it has the focus and when the switcher commits
 //! it. Merely passing over windows therefore does not reorder the list.
 //! Windows that never had the focus stay at the back.
@@ -280,9 +280,10 @@ impl Layout {
     /// owns the layout can retain its allocations between input events.
     #[must_use]
     pub fn handle(&mut self, event: Event) -> Vec<Effect> {
-        // App IDs affect switcher membership only. There are no configure,
-        // keyboard or workspace changes to diff for a metadata update.
-        let before = (!matches!(event, Event::AppIdChanged { .. })).then(|| self.told());
+        // App IDs and focus history only change switcher metadata. There are
+        // no configure, keyboard or workspace changes to diff.
+        let before = (!matches!(event, Event::AppIdChanged { .. } | Event::FocusSettled(_)))
+            .then(|| self.told());
         let mut effects = Vec::new();
         self.apply(event, &mut effects);
         let Some(before) = before else {
@@ -363,6 +364,11 @@ impl Layout {
     #[must_use]
     pub fn overview(&self) -> bool {
         self.overview
+    }
+
+    #[must_use]
+    pub fn switcher_open(&self) -> bool {
+        self.switcher.is_some()
     }
 
     /// The open switcher: its candidates in order, and the selected one.

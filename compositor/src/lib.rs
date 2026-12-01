@@ -244,12 +244,13 @@ impl Compositor {
         now: Duration,
         sample: &mut impl FnMut() -> Clocks,
     ) -> Result<(), Box<dyn Error>> {
-        self.state.refresh_lock_clock(now, sample);
+        let layout_now = self.state.refresh_lock_clock(now, sample);
         self.state.receive_verdict(sample);
         // Wayland dispatch drains ready requests. While a cover is pending,
         // only its presentation or confirmed output-off can release that work.
         let cover_pending = self.session_phase() == Some(lock::Phase::Locking);
         if !cover_pending {
+            self.state.advance_layout_clock(layout_now);
             self.display.dispatch_clients(&mut self.state)?;
         }
         let now = self.state.refresh_lock_clock(now, sample);

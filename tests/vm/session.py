@@ -74,3 +74,14 @@ verify_screen("returned-to-first", (197, 42, 55))
 machine.send_key("b")
 machine.wait_until_succeeds(f"grep -q b {runtime_dir}/client-1.input", timeout=timedelta(seconds=10))
 assert machine.succeed(f"cat {runtime_dir}/client-1.input") == "b"
+
+# REQ-UX-002: exercise Alt+Tab through libinput on the guest seat. Check both
+# visible workspaces and ordinary key delivery after each focus change.
+machine.send_key("alt-tab")
+verify_screen("alt-tab-second-workspace", (41, 63, 188))
+machine.send_key("b")
+machine.wait_until_succeeds(f"grep -qx ab {runtime_dir}/client-2.input", timeout=timedelta(seconds=10))
+machine.send_key("alt-tab")
+verify_screen("alt-tab-first-workspace", (197, 42, 55))
+machine.send_key("a")
+machine.wait_until_succeeds(f"grep -qx ba {runtime_dir}/client-1.input", timeout=timedelta(seconds=10))

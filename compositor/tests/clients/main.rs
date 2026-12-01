@@ -1435,6 +1435,202 @@ fn req_input_002_keys_reach_only_the_focused_client() {
 }
 
 #[test]
+fn req_ux_002_alt_tab_commits_workspace_and_focus_without_forwarding_the_tab() {
+    const LEFT_ALT: u32 = 64;
+    const RIGHT_ALT: u32 = 108;
+    const TAB: u32 = 23;
+    let mut fixture = Fixture::new(config());
+    let mut first = fixture.connect();
+    let first_window = fixture.map(&mut first, RED);
+    let mut second = fixture.connect();
+    let second_window = fixture.map(&mut second, BLUE);
+    fixture.select_workspace(2);
+    fixture.advance_to(START + HZ_60);
+    fixture.sync(&mut first);
+    fixture.sync(&mut second);
+    first.data.keys.clear();
+    first.data.depressed_modifiers_seen = None;
+    second.data.keys.clear();
+    assert_eq!(fixture.color(), BLUE);
+
+    fixture.compositor.key(LEFT_ALT, true, fixture.now);
+    fixture.compositor.key(RIGHT_ALT, true, fixture.now);
+    fixture.compositor.key(TAB, true, fixture.now);
+    fixture.compositor.key(LEFT_ALT, false, fixture.now);
+    fixture.sync(&mut first);
+    fixture.sync(&mut second);
+    assert_eq!(first.data.keys, []);
+    assert!(second.data.configures.last().unwrap().activated());
+    assert_eq!(fixture.color(), BLUE);
+
+    // Confirm with Tab still held: it must not appear in the new focus enter
+    // or be forwarded as a release to the newly focused window.
+    fixture.compositor.key(RIGHT_ALT, false, fixture.now);
+    fixture.compositor.key(TAB, false, fixture.now);
+    fixture.advance_to(START + 2 * HZ_60);
+    fixture.sync(&mut first);
+    fixture.sync(&mut second);
+    assert_eq!(fixture.color(), RED);
+    assert!(first.data.on_output(&first_window.surface));
+    assert!(!second.data.on_output(&second_window.surface));
+    assert!(first.data.configures.last().unwrap().activated());
+    assert!(!second.data.configures.last().unwrap().activated());
+    assert_eq!(first.data.keys, [Key::Enter]);
+    assert_eq!(first.data.last_enter_keys.as_deref(), Some([].as_slice()));
+    assert_eq!(first.data.depressed_modifiers_seen, Some(0));
+    let key = |code, pressed| Key::Press {
+        key: code - 8,
+        pressed,
+        time: millis(START + HZ_60),
+    };
+    assert_eq!(
+        second.data.keys,
+        [
+            key(LEFT_ALT, true),
+            key(RIGHT_ALT, true),
+            key(LEFT_ALT, false),
+            key(RIGHT_ALT, false),
+            Key::Leave,
+        ],
+    );
+}
+
+#[test]
+fn req_ux_002_shift_reverses_and_escape_cancels_the_pending_switch() {
+    const ALT: u32 = 64;
+    const SHIFT: u32 = 50;
+    const TAB: u32 = 23;
+    const ESCAPE: u32 = 9;
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    fixture.map(&mut client, RED);
+    fixture.map(&mut client, GREEN);
+    fixture.select_workspace(2);
+    fixture.map(&mut client, BLUE);
+    fixture.select_workspace(3);
+    fixture.advance_to(START + HZ_60);
+    fixture.sync(&mut client);
+    client.data.keys.clear();
+    assert_eq!(fixture.color(), BLUE);
+
+    for (key, pressed) in [
+        (ALT, true),
+        (TAB, true),
+        (ESCAPE, true),
+        (ESCAPE, false),
+        (TAB, false),
+        (ALT, false),
+    ] {
+        fixture.compositor.key(key, pressed, fixture.now);
+    }
+    fixture.advance_to(START + 2 * HZ_60);
+    fixture.sync(&mut client);
+    assert_eq!(fixture.color(), BLUE);
+    let alt = |pressed| Key::Press {
+        key: ALT - 8,
+        pressed,
+        time: millis(START + HZ_60),
+    };
+    assert_eq!(client.data.keys, [alt(true), alt(false)]);
+
+    // MRU order is blue, green, red. Backwards wraps to red.
+    for (key, pressed) in [
+        (ALT, true),
+        (SHIFT, true),
+        (TAB, true),
+        (TAB, false),
+        (ALT, false),
+    ] {
+        fixture.compositor.key(key, pressed, fixture.now);
+    }
+    fixture.advance_to(START + 3 * HZ_60);
+    assert_eq!(fixture.color(), BLUE, "Shift is still held");
+    fixture.compositor.key(SHIFT, false, fixture.now);
+    fixture.advance_to(START + 4 * HZ_60);
+    assert_eq!(fixture.color(), RED);
+}
+
+#[test]
+fn req_ux_002_mru_commits_ordinary_key_use_or_settled_focus() {
+    const A: u32 = 38;
+    const ALT: u32 = 64;
+    const TAB: u32 = 23;
+    for (ordinary_press, dwell_ms, expected) in
+        [(false, 749, GREEN), (false, 750, RED), (true, 0, RED)]
+    {
+        let mut fixture = Fixture::new(config());
+        let mut client = fixture.connect();
+        fixture.map(&mut client, RED);
+        fixture.map(&mut client, GREEN);
+        fixture.select_workspace(2);
+        fixture.map(&mut client, BLUE);
+        fixture.select_workspace(3);
+
+        // The initial order is blue, green, red. Revisit red: only typing
+        // to it or dwelling long enough should put it ahead of green.
+        fixture.select_workspace(1);
+        if ordinary_press {
+            fixture.compositor.key(A, true, fixture.now);
+            fixture.compositor.key(A, false, fixture.now);
+        }
+        // No dispatch is needed between focus changes: the compositor is
+        // free to remain idle when there is no visible work.
+        fixture.now += Duration::from_millis(dwell_ms);
+        fixture.select_workspace(3);
+        for (key, pressed) in [(ALT, true), (TAB, true), (TAB, false), (ALT, false)] {
+            fixture.compositor.key(key, pressed, fixture.now);
+        }
+        fixture.advance_to(fixture.now + HZ_60);
+        assert_eq!(
+            fixture.color(),
+            expected,
+            "ordinary press: {ordinary_press}, dwell: {dwell_ms} ms"
+        );
+    }
+}
+
+#[test]
+fn req_ux_002_enter_and_space_confirm_without_waiting_for_alt_release() {
+    const ALT: u32 = 64;
+    const TAB: u32 = 23;
+    for confirm in [36, 65] {
+        let mut fixture = Fixture::new(config());
+        let mut first = fixture.connect();
+        fixture.map(&mut first, RED);
+        let mut second = fixture.connect();
+        fixture.map(&mut second, BLUE);
+        fixture.compositor.key(ALT, true, fixture.now);
+        fixture.compositor.key(TAB, true, fixture.now);
+        fixture.compositor.key(TAB, false, fixture.now);
+        fixture.compositor.key(confirm, true, fixture.now);
+        fixture.advance_to(START + HZ_60);
+        fixture.sync(&mut first);
+        fixture.sync(&mut second);
+        assert_eq!(fixture.color(), BLUE);
+        assert_eq!(second.data.keys, [Key::Keymap, Key::Enter]);
+        let evdev_alt = (ALT - 8).to_ne_bytes();
+        assert_eq!(
+            second.data.last_enter_keys.as_deref(),
+            Some(evdev_alt.as_slice())
+        );
+
+        assert_ne!(second.data.depressed_modifiers_seen.take().unwrap(), 0);
+        fixture.compositor.key(confirm, false, fixture.now);
+        fixture.compositor.key(ALT, false, fixture.now);
+        fixture.sync(&mut second);
+        assert_eq!(second.data.depressed_modifiers_seen, Some(0));
+        assert_eq!(
+            second.data.keys[2..],
+            [Key::Press {
+                key: ALT - 8,
+                pressed: false,
+                time: millis(START + HZ_60),
+            }]
+        );
+    }
+}
+
+#[test]
 fn req_api_011_client_that_disconnects_mid_frame_leaves_the_rest_running() {
     let mut fixture = Fixture::new(config());
     let mut stays = fixture.connect();
@@ -1710,6 +1906,62 @@ fn req_lock_003_restored_keyboard_focus_starts_without_held_keys_or_modifiers() 
     };
     assert_eq!(client.data.keys, [a(true), a(false)]);
     assert_eq!(client.data.depressed_modifiers_seen, Some(0));
+}
+
+#[test]
+fn req_lock_003_lock_cancels_the_pending_alt_tab_switch() {
+    const ALT: u32 = 64;
+    const TAB: u32 = 23;
+    const ENTER: u32 = 36;
+    let mut fixture = Fixture::new(config());
+    let mut first = fixture.connect();
+    fixture.map(&mut first, RED);
+    let mut second = fixture.connect();
+    fixture.map(&mut second, BLUE);
+    fixture.compositor.key(ALT, true, fixture.now);
+    fixture.compositor.key(TAB, true, fixture.now);
+
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let mut session = [0; protocol::SessionId::MAX_LEN];
+    session[0] = b'1';
+    fixture
+        .compositor
+        .enable_session_lock(
+            lock::Config {
+                instance: lock::InstanceId([1; 16]),
+                session: lock::SessionId(session),
+                jump_threshold: Duration::from_secs(1),
+            },
+            lock_clocks(fixture.now),
+            socket,
+        )
+        .unwrap();
+    fixture.advance_to(START + 2 * HZ_60);
+    let now = lock_clocks(fixture.now);
+    let token = fixture.compositor.sleep_hold_token().unwrap();
+    assert!(fixture.compositor.end_sleep_hold(now, token));
+    let challenge = open_attempt(&mut fixture, &mut peer);
+    send_verdict(&mut peer, challenge);
+    fixture.sync(&mut first);
+    fixture.sync(&mut second);
+    first.data.keys.clear();
+    second.data.keys.clear();
+
+    // No pending switch survives. Enter is an ordinary client key again.
+    for (key, pressed) in [(ALT, false), (TAB, false), (ENTER, true), (ENTER, false)] {
+        fixture
+            .compositor
+            .key_at(key, pressed, lock_clocks(fixture.now));
+    }
+    fixture.sync(&mut first);
+    fixture.sync(&mut second);
+    let enter = |pressed| Key::Press {
+        key: ENTER - 8,
+        pressed,
+        time: millis(fixture.now),
+    };
+    assert_eq!(first.data.keys, [enter(true), enter(false)]);
+    assert_eq!(second.data.keys, []);
 }
 
 #[test]
