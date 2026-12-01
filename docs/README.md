@@ -9,6 +9,7 @@ Start with the design, then the requirements. Every behavior change starts from 
 | [threat-model.md](threat-model.md) | Assets, principals, attackers, which requirement holds against whom, deployment prerequisites, known gaps | draft |
 | [api-map.md](api-map.md) | Decision for every Wayland protocol, portal and D-Bus name, and which domain gets it | being written |
 | [ux-niri-parity.md](ux-niri-parity.md) | Detailed UX specification: hot corner, window switchers, overview, gestures, screenshots, recording, and the listed differences from niri | being written |
+| [performance.md](performance.md) | Hardware measurement protocol for keyboard workspace switching against niri | runbook |
 | [`spec/`](../spec/) | The Quint model of cross-process ordering: lock epochs, presentation acknowledgement, revocation | being written |
 
 Documents marked "being written" are prepared on other branches and may not be present in this tree yet.
