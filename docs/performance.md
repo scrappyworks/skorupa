@@ -32,6 +32,10 @@ take over a desktop in use.
    and pixel formats, and verify that both fields cover the physical sample
    point. Remove panels, overlays and extra clients. Keep the cursor out of the
    sample area and match the scanout/composition path; report it if it differs.
+   In the dedicated niri config, use `window-rule { open-maximized-to-edges true; }`
+   and set layout gaps to zero with focus ring, border and shadow off. Check the
+   geometry in both sessions; use `niri validate --config <profile>` to validate
+   the dedicated configuration without reloading any session.
 4. Use `Super+1` and `Super+2` in both sessions, from the opposite workspace
    each time. Verify both transitions before starting. The [guest session
    fixture](../tests/vm/session.py) shows the action with two visually distinct
