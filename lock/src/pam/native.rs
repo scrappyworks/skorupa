@@ -16,8 +16,10 @@ use zeroize::Zeroize;
 
 use super::{Backend, Conversation, Message, OperationError, Response, Transaction};
 
-/// Directories Linux-PAM reads a service from before it falls back to `other`.
-const SERVICE_DIRS: [&str; 2] = ["/etc/pam.d", "/usr/lib/pam.d"];
+/// The only directory `pwcheck` reads stacks from. It must not hold `other`,
+/// so a stack without an `account` group has nothing to fall back to and
+/// `pam_acct_mgmt` fails instead of running another service's policy.
+pub const PAM_DIR: &str = "/etc/skorupa/pam.d";
 const MAX_SERVICE_LEN: usize = 64;
 
 /// The production backend. Starts one native transaction per check.
@@ -34,10 +36,9 @@ impl Backend for LinuxPam {
         conversation: &'a Conversation,
         password: Password<'a>,
     ) -> Result<Started<'a>, OperationError> {
+        let dir = Path::new(PAM_DIR);
         let service = trusted_service(service, |name| {
-            SERVICE_DIRS
-                .iter()
-                .any(|dir| Path::new(dir).join(name).is_file())
+            dir.join(name).is_file() && !dir.join("other").exists()
         })?;
         // Exact for the accepted domain: valid UTF-8 has one byte encoding.
         let user = user
@@ -48,7 +49,7 @@ impl Backend for LinuxPam {
             policy: conversation,
             password,
         };
-        Context::new(service, Some(user), handler)
+        Context::new_in_confdir(service, Some(user), handler, dir)
             .map(|context| Started { context })
             .map_err(|error| map(error.code()))
     }
@@ -85,8 +86,8 @@ impl Transaction for Started<'_> {
     }
 }
 
-/// Accepts a service name only if Linux-PAM would read that exact stack, so
-/// a missing file cannot silently select `other`.
+/// Accepts a service name only if Linux-PAM would read that exact stack from
+/// [`PAM_DIR`] with no `other` beside it.
 fn trusted_service(service: &OsStr, exists: impl Fn(&str) -> bool) -> Result<&str, OperationError> {
     service
         .to_str()

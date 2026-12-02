@@ -92,7 +92,7 @@ dependencies = [
 [[package]]
 name = "pam-client2"
 version = "0.5.6"
-source = "git+https://github.com/scrappyworks/rust-pam-client?rev=913fe61e59fb722cdadd0b4a9b75816d0d964c20#913fe61e59fb722cdadd0b4a9b75816d0d964c20"
+source = "git+https://github.com/scrappyworks/rust-pam-client?rev=f8b05f10a10aec07b0293a7055a4dc7d5e5bae9b#f8b05f10a10aec07b0293a7055a4dc7d5e5bae9b"
 dependencies = [
  "bitflags",
  "libc",

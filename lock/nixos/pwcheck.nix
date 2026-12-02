@@ -5,6 +5,7 @@
 { config, lib, ... }:
 let
   cfg = config.services.skorupa-pwcheck;
+  modules = "${config.security.pam.package}/lib/security";
 in
 {
   options.services.skorupa-pwcheck = {
@@ -22,6 +23,14 @@ in
       default = "skorupa-lock";
       description = "PAM service name. Must not be `other`.";
     };
+    stack = lib.mkOption {
+      type = lib.types.lines;
+      default = ''
+        auth required ${modules}/pam_unix.so
+        account required ${modules}/pam_unix.so
+      '';
+      description = "The service's complete stack, read from /etc/skorupa/pam.d.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -31,8 +40,8 @@ in
         message = "skorupa-pwcheck must use a named PAM service.";
       }
     ];
-    # Password plus account checks from the default NixOS stack.
-    security.pam.services.${cfg.service} = { };
+    # pwcheck reads only this directory, which has no `other` fallback.
+    environment.etc."skorupa/pam.d/${cfg.service}".text = cfg.stack;
 
     systemd.sockets.skorupa-pwcheck = {
       wantedBy = [ "sockets.target" ];
