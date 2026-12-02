@@ -183,6 +183,9 @@ fn req_auth_014_no_decision_code_reads_the_wall_clock() {
         include_str!("conversation.rs"),
         include_str!("../authd.rs"),
         include_str!("../authd/challenge.rs"),
+        // The kernel timer clock of credential reads, and the worker entry.
+        include_str!("../password/deadline.rs"),
+        include_str!("../bin/skorupa-pwcheck.rs"),
     ];
     for source in sources {
         for forbidden in WALL_CLOCK {
