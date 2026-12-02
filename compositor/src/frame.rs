@@ -48,6 +48,20 @@ pub(crate) fn background(content: Content) -> Color32F {
     }
 }
 
+/// Where the origin of the toplevel's surface tree lies for its placement.
+pub(crate) fn window_origin(window: &Window, rect: Rectangle<i32, Logical>) -> Point<i32, Logical> {
+    let geometry = crate::state::geometry::effective(window.toplevel.wl_surface());
+    if window.dialog {
+        let center_offset = Point::from((
+            (rect.size.w - geometry.size.w) / 2,
+            (rect.size.h - geometry.size.h) / 2,
+        ));
+        rect.loc + center_offset - geometry.loc
+    } else {
+        rect.loc - geometry.loc
+    }
+}
+
 pub(crate) fn elements<R: Renderer + ImportAll>(
     renderer: &mut R,
     output: &Output,
@@ -67,16 +81,7 @@ where
             continue;
         };
         let surface = window.toplevel.wl_surface();
-        let geometry = crate::state::geometry::effective(surface);
-        let origin = if window.dialog {
-            let center_offset = Point::from((
-                (rect.size.w - geometry.size.w) / 2,
-                (rect.size.h - geometry.size.h) / 2,
-            ));
-            rect.loc + center_offset - geometry.loc
-        } else {
-            rect.loc - geometry.loc
-        };
+        let origin = window_origin(window, *rect);
         subsurface_tree::visit(surface, origin.to_f64(), &mut |surface, states, bounds| {
             match WaylandSurfaceRenderElement::from_surface(
                 renderer,
