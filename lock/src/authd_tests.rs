@@ -71,3 +71,101 @@ fn req_auth_003_only_acceptance_grants() {
         assert_eq!(verdict_outcome(reply), Outcome::Denied);
     }
 }
+
+mod judging {
+    use std::cell::Cell;
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use skorupa_protocol::{Attempt, Challenge, CompositorInstance, LockEpoch, Outcome, SessionId};
+
+    use super::FRAME;
+    use crate::authd::Challenges;
+    use crate::authd::judge;
+
+    fn challenge() -> Challenge {
+        Challenge {
+            compositor_instance: CompositorInstance([7; 16]),
+            session: SessionId::new(b"c2").unwrap(),
+            epoch: LockEpoch(4),
+            attempt: Attempt(2),
+        }
+    }
+
+    fn credential(bytes: &[u8]) -> UnixStream {
+        let (mut ui, authd) = UnixStream::pair().unwrap();
+        ui.write_all(bytes).unwrap();
+        ui.shutdown(Shutdown::Write).unwrap();
+        authd
+    }
+
+    /// One judgement against a fake worker; also reports whether it was asked.
+    fn run(
+        challenges: &mut Challenges,
+        request: &[u8],
+        reply: &'static [u8],
+    ) -> (Option<Outcome>, bool) {
+        let (authd, mut worker) = UnixStream::pair().unwrap();
+        let fake = thread::spawn(move || {
+            let mut request = Vec::new();
+            worker.read_to_end(&mut request).unwrap();
+            // Unasked, the peer is already gone.
+            let _ = worker.write_all(reply);
+            request
+        });
+        let asked = Cell::new(false);
+        let mut authd = Some(authd);
+        let verdict = judge(
+            challenges,
+            &credential(request),
+            || {
+                asked.set(true);
+                Ok(authd.take().unwrap())
+            },
+            Instant::now() + Duration::from_secs(2),
+        );
+        drop(authd);
+        let forwarded = fake.join().unwrap();
+        if asked.get() {
+            assert_eq!(forwarded, FRAME);
+        }
+        if let Some(verdict) = verdict {
+            assert_eq!(challenge().verdict(verdict.outcome), verdict);
+        }
+        (verdict.map(|verdict| verdict.outcome), asked.get())
+    }
+
+    #[test]
+    fn req_auth_018_one_credential_one_check_one_verdict() {
+        let mut challenges = Challenges::default();
+        assert_eq!(run(&mut challenges, FRAME, b"\0"), (None, false));
+        assert!(challenges.admit(challenge()));
+        assert_eq!(
+            run(&mut challenges, FRAME, b"\0"),
+            (Some(Outcome::Granted), true)
+        );
+        assert_eq!(run(&mut challenges, FRAME, b"\0"), (None, false));
+    }
+
+    #[test]
+    fn req_auth_003_bad_credentials_and_worker_results_deny() {
+        for (request, reply, asked) in [
+            (FRAME, &b"\x01"[..], true),
+            (FRAME, b"\x02", true),
+            (FRAME, b"", true),
+            (&FRAME[..FRAME.len() - 1], b"\0", false),
+            (b"", b"\0", false),
+        ] {
+            let mut challenges = Challenges::default();
+            assert!(challenges.admit(challenge()));
+            let reply: &'static [u8] = reply;
+            assert_eq!(
+                run(&mut challenges, request, reply),
+                (Some(Outcome::Denied), asked)
+            );
+        }
+    }
+}
