@@ -58,6 +58,13 @@ pub enum Event {
     Activity,
     /// The session is now locked (`Locking`, `Locked`) or not. Edges only.
     LockChanged { locked: bool },
+    /// REQ-LOCK-006: whether an idle inhibitor with a visible surface exists.
+    /// The adapter decides visibility and reports the aggregate: it sends
+    /// `false` when none qualifies, also when visibility cannot be known.
+    Inhibited {
+        /// True while a visible surface holds an inhibitor.
+        inhibited: bool,
+    },
 }
 
 /// What the adapter must do.
@@ -71,7 +78,9 @@ pub enum Effect {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct State {
     timeout: Timeout,
-    /// When the session counts as idle; `None` while it is locked.
+    locked: bool,
+    inhibited: bool,
+    /// When the session counts as idle; `None` while locked or inhibited.
     deadline: Option<Duration>,
     /// A request is out and unconfirmed: input no longer moves the deadline.
     requested: bool,
@@ -82,6 +91,8 @@ impl State {
     pub const fn start(timeout: Timeout) -> Self {
         Self {
             timeout,
+            locked: true,
+            inhibited: false,
             deadline: None,
             requested: false,
         }
@@ -95,6 +106,20 @@ impl State {
 
     const fn rearm(&mut self, now: Duration) {
         self.deadline = Some(now.saturating_add(self.timeout.get()));
+    }
+
+    /// The timer runs while unlocked and uninhibited, and restarts in full
+    /// when it starts again. A request that is out keeps its retry whatever
+    /// is inhibited: the idle time has passed, and only the lock ends it.
+    const fn settle(&mut self, now: Duration) {
+        if self.locked {
+            self.deadline = None;
+            self.requested = false;
+        } else if self.inhibited && !self.requested {
+            self.deadline = None;
+        } else if self.deadline.is_none() {
+            self.rearm(now);
+        }
     }
 }
 
@@ -112,8 +137,12 @@ pub fn step(mut state: State, now: Duration, event: Event) -> (State, Vec<Effect
     }
     match event {
         Event::LockChanged { locked } => {
-            state.requested = false;
-            state.deadline = (!locked).then(|| now.saturating_add(state.timeout.get()));
+            state.locked = locked;
+            state.settle(now);
+        }
+        Event::Inhibited { inhibited } => {
+            state.inhibited = inhibited;
+            state.settle(now);
         }
         Event::Activity if state.deadline.is_some() && !state.requested => state.rearm(now),
         Event::Activity | Event::Tick => {}
