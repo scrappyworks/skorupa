@@ -1,6 +1,6 @@
 [package]
 name = "skorupa-bridge"
-description = "logind and polkit on D-Bus for the lock: relays requests, holds no unlock authority."
+description = "logind and polkit on D-Bus for the lock, with no unlock authority."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
