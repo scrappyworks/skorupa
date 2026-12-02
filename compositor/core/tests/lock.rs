@@ -575,6 +575,27 @@ fn req_auth_014_the_decision_does_not_depend_on_the_clock_origin() {
     }
 }
 
+/// REQ-AUTH-014: the reducer and the code that reads its clocks name no
+/// wall clock. Monotonic and boot time are the only clocks it is given.
+#[test]
+fn req_auth_014_the_lock_path_reads_no_wall_clock() {
+    let sources = [
+        include_str!("../src/lock.rs"),
+        include_str!("../../src/session_lock.rs"),
+    ];
+    for source in sources {
+        for name in [
+            "SystemTime",
+            "UNIX_EPOCH",
+            "Realtime",
+            "CLOCK_REALTIME",
+            "chrono",
+        ] {
+            assert!(!source.contains(name), "{name}");
+        }
+    }
+}
+
 /// REQ-AUTH-001: instance and session are separate fields here although the
 /// model merges them, so each is tested on its own. A rejected verdict does
 /// not consume the attempt.

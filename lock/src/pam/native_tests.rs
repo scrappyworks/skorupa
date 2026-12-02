@@ -151,6 +151,7 @@ fn req_auth_014_prompt_and_message_text_never_changes_the_outcome() {
             let accepted = authentication.complete() && policy.permits_acceptance();
             // A visible prompt is refused and latches failure whatever it says.
             let other = Conversation::default();
+            let _authentication = other.begin_authentication().unwrap();
             let refused = self::handler(&other).prompt_echo_on(text);
             (hidden, accepted, refused, other.failed())
         })
@@ -161,6 +162,17 @@ fn req_auth_014_prompt_and_message_text_never_changes_the_outcome() {
     );
     assert!(outcomes.iter().all(|outcome| *outcome == outcomes[0]));
 }
+
+const WALL_CLOCK: [&str; 8] = [
+    "SystemTime",
+    "UNIX_EPOCH",
+    "chrono",
+    "OffsetDateTime",
+    "Realtime",
+    "CLOCK_REALTIME",
+    "gettimeofday",
+    "Utc::now",
+];
 
 #[test]
 fn req_auth_014_no_decision_code_reads_the_wall_clock() {
@@ -173,7 +185,7 @@ fn req_auth_014_no_decision_code_reads_the_wall_clock() {
         include_str!("../authd/challenge.rs"),
     ];
     for source in sources {
-        for forbidden in ["SystemTime", "UNIX_EPOCH", "chrono", "time::OffsetDateTime"] {
+        for forbidden in WALL_CLOCK {
             assert!(!source.contains(forbidden), "{forbidden}");
         }
     }
