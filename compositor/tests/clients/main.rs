@@ -49,6 +49,7 @@ fn millis(time: Duration) -> u32 {
 struct Fixture {
     compositor: Compositor,
     now: Duration,
+    launch: Option<u32>,
 }
 
 impl Fixture {
@@ -62,6 +63,7 @@ impl Fixture {
         Self {
             compositor,
             now: START,
+            launch: None,
         }
     }
 
@@ -77,9 +79,18 @@ impl Fixture {
         client
     }
 
+    /// The launch a renderer connects for: the pending one, else the last seen.
+    fn launch(&mut self) -> u32 {
+        if let Some((ui, _)) = self.compositor.pending_lock_ui() {
+            self.launch = Some(ui);
+        }
+        self.launch.expect("a lock UI launch")
+    }
+
     /// A connection made with the trusted-renderer role.
     fn connect_trusted(&mut self) -> Client {
-        let theirs = self.compositor.open_trusted_renderer().unwrap();
+        let ui = self.launch();
+        let theirs = self.compositor.open_trusted_renderer(ui).unwrap();
         let mut client = Client::new(theirs);
         for _ in 0..3 {
             self.sync(&mut client);
@@ -2481,6 +2492,8 @@ fn req_trust_016_trusted_toplevel_stays_outside_layout_and_focus() {
     let mut fixture = Fixture::new(config());
     let mut app = fixture.connect();
     let _window = fixture.map(&mut app, RED);
+    let _broker = lock_and_start_ui(&mut fixture);
+    fixture.sync(&mut app);
     let keys = app.data.keys.clone();
 
     let mut ui = fixture.connect_trusted();
@@ -2490,7 +2503,8 @@ fn req_trust_016_trusted_toplevel_stays_outside_layout_and_focus() {
     fixture.sync(&mut ui);
     assert_eq!(ui.data.configures[0].size, (WIDTH, HEIGHT));
     assert!(!ui.data.configures.iter().any(Configure::activated));
-    assert_eq!(fixture.color(), RED);
+    // Neither the layout nor the cover shows it before it holds the input.
+    assert_eq!(fixture.color(), 0xff00_0000);
     assert_eq!(app.data.keys, keys);
     assert!(ui.protocol_error().is_none());
 
@@ -2504,6 +2518,7 @@ fn req_trust_016_trusted_toplevel_stays_outside_layout_and_focus() {
 #[test]
 fn req_trust_016_unmapping_the_trusted_toplevel_waits_for_the_remap_commit() {
     let mut fixture = Fixture::new(config());
+    let _broker = lock_and_start_ui(&mut fixture);
     let mut ui = fixture.connect_trusted();
     let prompt = fixture.map(&mut ui, BLUE);
     let configures = ui.data.configures.len();
@@ -2519,6 +2534,7 @@ fn req_trust_016_unmapping_the_trusted_toplevel_waits_for_the_remap_commit() {
 #[test]
 fn req_trust_016_a_replacement_is_admitted_in_the_batch_that_sees_the_old_eof() {
     let mut fixture = Fixture::new(config());
+    let _broker = lock_and_start_ui(&mut fixture);
     let mut old = fixture.connect_trusted();
     let _prompt = fixture.map(&mut old, BLUE);
     let mut next = fixture.connect_trusted();
@@ -2546,17 +2562,22 @@ fn enable_lock(fixture: &mut Fixture) -> UnixStream {
     broker
 }
 
+/// Locks the session and ends the sleep hold, so the launch of a prompt is
+/// pending. A renderer connects only after that, for that launch.
+fn lock_and_start_ui(fixture: &mut Fixture) -> UnixStream {
+    let broker = enable_lock(fixture);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    let token = fixture.compositor.sleep_hold_token().unwrap();
+    let now = lock_clocks(fixture.now);
+    assert!(fixture.compositor.end_sleep_hold(now, token));
+    broker
+}
+
 #[test]
 fn req_trust_017_trusted_surface_is_drawn_above_the_acknowledged_cover() {
     let mut fixture = Fixture::new(config());
     let mut app = fixture.connect();
     let _window = fixture.map(&mut app, RED);
-    let mut ui = fixture.connect_trusted();
-    let prompt = ui.create_window();
-    fixture.sync(&mut ui);
-    let buffer = ui.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, BLUE);
-    ui.commit(&prompt, Some(&buffer));
-    fixture.sync(&mut ui);
     assert_eq!(fixture.color(), RED);
 
     let mut broker = enable_lock(&mut fixture);
@@ -2564,7 +2585,6 @@ fn req_trust_017_trusted_surface_is_drawn_above_the_acknowledged_cover() {
     assert_eq!(fixture.compositor.session_phase(), Some(Phase::Locked));
     // The acknowledged cover is bare until the prompt holds the input.
     assert_eq!(fixture.color(), 0xff00_0000);
-    assert_eq!(ui.data.frames, []);
 
     let token = fixture.compositor.sleep_hold_token().unwrap();
     assert!(
@@ -2572,6 +2592,14 @@ fn req_trust_017_trusted_surface_is_drawn_above_the_acknowledged_cover() {
             .compositor
             .end_sleep_hold(lock_clocks(fixture.now), token)
     );
+    let mut ui = fixture.connect_trusted();
+    let prompt = ui.create_window();
+    fixture.sync(&mut ui);
+    let buffer = ui.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, BLUE);
+    ui.commit(&prompt, Some(&buffer));
+    fixture.sync(&mut ui);
+    assert_eq!(fixture.color(), 0xff00_0000);
+    assert_eq!(ui.data.frames, []);
     let _challenge = open_attempt(&mut fixture, &mut broker);
     fixture.advance_to(fixture.now + 2 * HZ_60);
     fixture.sync(&mut ui);
@@ -2583,6 +2611,7 @@ fn req_trust_017_trusted_surface_is_drawn_above_the_acknowledged_cover() {
 #[test]
 fn req_trust_017_an_independent_subsurface_commit_redraws_the_visible_prompt() {
     let mut fixture = Fixture::new(config());
+    let mut broker = lock_and_start_ui(&mut fixture);
     let mut ui = fixture.connect_trusted();
     let prompt = ui.create_window();
     fixture.sync(&mut ui);
@@ -2595,11 +2624,6 @@ fn req_trust_017_an_independent_subsurface_commit_redraws_the_visible_prompt() {
     child.commit();
     ui.commit(&prompt, Some(&buffer));
     fixture.sync(&mut ui);
-    let mut broker = enable_lock(&mut fixture);
-    fixture.advance_to(fixture.now + 2 * HZ_60);
-    let token = fixture.compositor.sleep_hold_token().unwrap();
-    let now = lock_clocks(fixture.now);
-    assert!(fixture.compositor.end_sleep_hold(now, token));
     let _challenge = open_attempt(&mut fixture, &mut broker);
     fixture.advance_to(fixture.now + 2 * HZ_60);
     assert_eq!(fixture.color(), YELLOW);
@@ -2617,17 +2641,13 @@ fn req_trust_017_an_independent_subsurface_commit_redraws_the_visible_prompt() {
 #[test]
 fn req_trust_017_a_visible_prompt_is_paced_at_the_refresh_rate() {
     let mut fixture = Fixture::new(config());
+    let mut broker = lock_and_start_ui(&mut fixture);
     let mut ui = fixture.connect_trusted();
     let prompt = ui.create_window();
     fixture.sync(&mut ui);
     let buffer = ui.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, BLUE);
     ui.commit(&prompt, Some(&buffer));
     fixture.sync(&mut ui);
-    let mut broker = enable_lock(&mut fixture);
-    fixture.advance_to(fixture.now + 2 * HZ_60);
-    let token = fixture.compositor.sleep_hold_token().unwrap();
-    let now = lock_clocks(fixture.now);
-    assert!(fixture.compositor.end_sleep_hold(now, token));
     let _challenge = open_attempt(&mut fixture, &mut broker);
     fixture.advance_to(fixture.now + 2 * HZ_60);
     ui.data.frames.clear();
@@ -2642,4 +2662,298 @@ fn req_trust_017_a_visible_prompt_is_paced_at_the_refresh_rate() {
         ui.read();
     }
     assert!(ui.data.frames.len() >= 3, "{:?}", ui.data.frames);
+}
+
+/// A locked session with the prompt mapped and an application with focus.
+fn locked_prompt(fixture: &mut Fixture) -> (Client, Client, UnixStream) {
+    let mut app = fixture.connect();
+    let _window = fixture.map(&mut app, RED);
+    let broker = lock_and_start_ui(fixture);
+    let mut ui = fixture.connect_trusted();
+    let prompt = ui.create_window();
+    fixture.sync(&mut ui);
+    let buffer = ui.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, BLUE);
+    ui.commit(&prompt, Some(&buffer));
+    fixture.sync(&mut ui);
+    (app, ui, broker)
+}
+
+#[test]
+fn req_trust_018_locked_keys_reach_only_the_prompt_that_holds_the_input() {
+    const XKB_A: u32 = 38;
+    let mut fixture = Fixture::new(config());
+    let (mut app, mut ui, mut broker) = locked_prompt(&mut fixture);
+    fixture.sync(&mut app);
+    assert_eq!(app.data.keys.last(), Some(&Key::Leave));
+    // Before the attempt opens nobody has the keyboard.
+    let now = lock_clocks(fixture.now);
+    fixture.compositor.key_at(XKB_A, true, now);
+    fixture.sync(&mut ui);
+    assert_eq!(ui.data.keys, [Key::Keymap]);
+
+    let challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.sync(&mut ui);
+    assert_eq!(ui.data.keys, [Key::Keymap, Key::Enter]);
+    // The earlier press has no focus; its release is dropped by the seat.
+    fixture.compositor.key_at(XKB_A, false, now);
+    fixture.compositor.key_at(XKB_A, true, now);
+    fixture.sync(&mut ui);
+    fixture.sync(&mut app);
+    let a = |pressed| Key::Press {
+        key: XKB_A - 8,
+        pressed,
+        time: millis(now.monotonic),
+    };
+    assert_eq!(ui.data.keys[2..], [a(true)]);
+    assert_eq!(app.data.keys.last(), Some(&Key::Leave));
+
+    // The key is still down when the session unlocks: the application
+    // neither sees it in its enter nor receives its release.
+    send_verdict(&mut broker, challenge);
+    fixture.sync(&mut ui);
+    fixture.sync(&mut app);
+    assert_eq!(ui.data.keys.last(), Some(&Key::Leave));
+    assert_eq!(app.data.keys.last(), Some(&Key::Enter));
+    assert_eq!(app.data.last_enter_keys.as_deref(), Some([].as_slice()));
+    // Its physical release must not reach the application either.
+    fixture
+        .compositor
+        .key_at(XKB_A, false, lock_clocks(fixture.now));
+    fixture.sync(&mut app);
+    assert_eq!(app.data.keys.last(), Some(&Key::Enter));
+}
+
+#[test]
+fn req_trust_018_keys_wait_until_the_prompt_is_presented() {
+    const XKB_A: u32 = 38;
+    let mut fixture = Fixture::new(config());
+    let (_app, mut ui, mut broker) = locked_prompt(&mut fixture);
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    // The prompt holds the input but its first frame has not been drawn:
+    // a key now would go to a surface nobody sees.
+    fixture
+        .compositor
+        .key_at(XKB_A, true, lock_clocks(fixture.now));
+    fixture.sync(&mut ui);
+    assert!(!ui.data.keys.iter().any(|k| matches!(k, Key::Press { .. })));
+
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), BLUE);
+    fixture
+        .compositor
+        .key_at(XKB_A, false, lock_clocks(fixture.now));
+    fixture
+        .compositor
+        .key_at(XKB_A, true, lock_clocks(fixture.now));
+    fixture.sync(&mut ui);
+    let presses = ui
+        .data
+        .keys
+        .iter()
+        .filter(|k| matches!(k, Key::Press { .. }))
+        .count();
+    assert_eq!(presses, 1);
+}
+
+#[test]
+fn req_trust_018_a_retired_attempt_takes_the_keyboard_from_the_prompt() {
+    const XKB_A: u32 = 38;
+    let mut fixture = Fixture::new(config());
+    let (_app, mut ui, mut broker) = locked_prompt(&mut fixture);
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.sync(&mut ui);
+    assert_eq!(ui.data.keys, [Key::Keymap, Key::Enter]);
+
+    // The attempt times out while the prompt's connection stays open.
+    fixture.advance_to(fixture.now + lock::ATTEMPT_TIMEOUT + HZ_60);
+    fixture
+        .compositor
+        .key_at(XKB_A, true, lock_clocks(fixture.now));
+    fixture.sync(&mut ui);
+    assert_eq!(ui.data.keys, [Key::Keymap, Key::Enter, Key::Leave]);
+}
+
+#[test]
+fn req_trust_002_a_retired_renderer_never_serves_the_next_attempt() {
+    const XKB_A: u32 = 38;
+    let mut fixture = Fixture::new(config());
+    let (_app, mut old, mut broker) = locked_prompt(&mut fixture);
+    let (serial, _) = fixture.compositor.pending_lock_ui().unwrap();
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    // The attempt ends while the old process keeps its connection.
+    fixture
+        .compositor
+        .lock_ui_exited(lock_clocks(fixture.now), serial);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    let (_, ready) = fixture.compositor.pending_lock_ui().unwrap();
+    fixture.advance_to(ready);
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), 0xff00_0000);
+    fixture
+        .compositor
+        .key_at(XKB_A, true, lock_clocks(fixture.now));
+    fixture.sync(&mut old);
+    assert_eq!(old.data.keys.last(), Some(&Key::Leave));
+}
+
+#[test]
+fn req_trust_002_a_new_renderer_connection_supersedes_a_mapped_one() {
+    const XKB_A: u32 = 38;
+    let mut fixture = Fixture::new(config());
+    let (_app, mut old, mut broker) = locked_prompt(&mut fixture);
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), BLUE);
+
+    // The launcher makes the next renderer's connection before that renderer
+    // maps. The old surface must neither stay above the cover nor keep the keys.
+    let mut next = fixture.connect_trusted();
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), 0xff00_0000);
+    fixture
+        .compositor
+        .key_at(XKB_A, true, lock_clocks(fixture.now));
+    fixture.sync(&mut old);
+    fixture.sync(&mut next);
+    assert_eq!(old.data.keys.last(), Some(&Key::Leave));
+    assert!(!old.data.keys.iter().any(|k| matches!(k, Key::Press { .. })));
+}
+
+#[test]
+fn req_trust_016_overlapping_renderer_connections_hold_one_toplevel_between_them() {
+    let mut fixture = Fixture::new(config());
+    let mut broker = lock_and_start_ui(&mut fixture);
+    let mut old = fixture.connect_trusted();
+    let _old_prompt = fixture.map(&mut old, BLUE);
+    // The replacement connects while the old one is still open.
+    let mut next = fixture.connect_trusted();
+    let _next_prompt = fixture.map(&mut next, GREEN);
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), GREEN);
+
+    // The old connection lost the role: a second toplevel of it neither takes
+    // the slot nor appears above the cover.
+    let _second = fixture.map(&mut old, YELLOW);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), GREEN);
+    assert!(next.protocol_error().is_none());
+    // The holder still has its one toplevel only.
+    let _extra = next.create_window();
+    fixture.exchange(&mut next);
+    assert!(next.protocol_error().is_some());
+}
+
+#[test]
+fn req_trust_002_a_renderer_of_a_launch_that_ended_before_the_input_never_serves_the_next() {
+    const XKB_A: u32 = 38;
+    let mut fixture = Fixture::new(config());
+    let mut app = fixture.connect();
+    let _window = fixture.map(&mut app, RED);
+    let broker = enable_lock(&mut fixture);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    let token = fixture.compositor.sleep_hold_token().unwrap();
+    let now = lock_clocks(fixture.now);
+    assert!(fixture.compositor.end_sleep_hold(now, token));
+    // The renderer of the launch maps while the launch is still starting.
+    let mut old = fixture.connect_trusted();
+    let _prompt = fixture.map(&mut old, BLUE);
+
+    // The broker goes away: the reducer ends that launch and starts another.
+    let (first, _) = fixture.compositor.pending_lock_ui().unwrap();
+    drop(broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    let (ours, mut broker) = UnixStream::pair().unwrap();
+    fixture.compositor.reattach_authd(ours).unwrap();
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    let token = fixture.compositor.sleep_hold_token();
+    if let Some(token) = token {
+        let now = lock_clocks(fixture.now);
+        assert!(fixture.compositor.end_sleep_hold(now, token));
+    }
+    let (second, ready) = fixture.compositor.pending_lock_ui().unwrap();
+    assert_ne!(first, second);
+    fixture.advance_to(ready);
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+
+    // The next launch's renderer has not connected: nothing is drawn above
+    // the cover and the old connection gets no key.
+    assert_eq!(fixture.color(), 0xff00_0000);
+    fixture
+        .compositor
+        .key_at(XKB_A, true, lock_clocks(fixture.now));
+    fixture.sync(&mut old);
+    assert!(!old.data.keys.iter().any(|k| matches!(k, Key::Press { .. })));
+}
+
+#[test]
+fn req_trust_002_a_renderer_is_made_only_for_the_launch_that_runs() {
+    let mut fixture = Fixture::new(config());
+    // No lock, no launch.
+    assert!(fixture.compositor.open_trusted_renderer(1).is_err());
+    let broker = lock_and_start_ui(&mut fixture);
+    let (first, _) = fixture.compositor.pending_lock_ui().unwrap();
+    assert!(
+        fixture
+            .compositor
+            .open_trusted_renderer(first.wrapping_add(1))
+            .is_err()
+    );
+
+    // The broker goes away and a new launch starts: a launcher that still
+    // holds the old serial gets no connection, so it cannot reach the new one.
+    drop(broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    let (ours, _peer) = UnixStream::pair().unwrap();
+    fixture.compositor.reattach_authd(ours).unwrap();
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    if let Some(token) = fixture.compositor.sleep_hold_token() {
+        let now = lock_clocks(fixture.now);
+        assert!(fixture.compositor.end_sleep_hold(now, token));
+    }
+    let (second, _) = fixture.compositor.pending_lock_ui().unwrap();
+    assert_ne!(first, second);
+    assert!(fixture.compositor.open_trusted_renderer(first).is_err());
+    assert!(fixture.compositor.open_trusted_renderer(second).is_ok());
+}
+
+#[test]
+fn req_trust_002_a_renderer_that_never_mapped_is_retired_with_its_attempt() {
+    const XKB_A: u32 = 38;
+    let mut fixture = Fixture::new(config());
+    let _app = {
+        let mut app = fixture.connect();
+        let _window = fixture.map(&mut app, RED);
+        app
+    };
+    // The renderer connects but has not created its toplevel when the
+    // attempt it was made for ends.
+    let mut broker = lock_and_start_ui(&mut fixture);
+    let mut late = fixture.connect_trusted();
+    let (serial, _) = fixture.compositor.pending_lock_ui().unwrap();
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture
+        .compositor
+        .lock_ui_exited(lock_clocks(fixture.now), serial);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    let (_, ready) = fixture.compositor.pending_lock_ui().unwrap();
+    fixture.advance_to(ready);
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+
+    // The stale connection maps later: it is an ordinary client now, so
+    // nothing of it is drawn above the cover and it gets no key.
+    let window = late.create_window();
+    fixture.sync(&mut late);
+    let buffer = late.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, BLUE);
+    late.commit(&window, Some(&buffer));
+    fixture.sync(&mut late);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), 0xff00_0000);
+    fixture
+        .compositor
+        .key_at(XKB_A, true, lock_clocks(fixture.now));
+    fixture.sync(&mut late);
+    assert!(!late.data.keys.contains(&Key::Enter));
 }

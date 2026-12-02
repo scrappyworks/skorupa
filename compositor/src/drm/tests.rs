@@ -31,7 +31,7 @@ impl Fence for TestFence {
 fn prepared(content: Content) -> PreparedFrame {
     PreparedFrame {
         content,
-        prompt: false,
+        prompt: None,
         rendered: frame::RenderedFrame {
             damaged: true,
             ..frame::RenderedFrame::default()
@@ -42,14 +42,24 @@ fn prepared(content: Content) -> PreparedFrame {
 }
 
 #[test]
-fn req_trust_017_a_cached_prompt_frame_does_not_stand_for_a_bare_cover() {
+fn req_trust_017_a_cached_prompt_frame_stands_only_for_its_own_prompt() {
+    let id = PromptId::new(3, 7, 11);
     let frame = PreparedFrame {
-        prompt: true,
+        prompt: Some(id),
         ..prepared(Content::Protected)
     };
-    assert!(frame.fits(true));
-    assert!(!frame.fits(false));
-    assert!(prepared(Content::Protected).fits(false));
+    assert!(frame.fits(Some(id)));
+    // Not for a bare cover, a replacement renderer, a fresh lock or another surface.
+    for other in [
+        None,
+        Some(PromptId::new(4, 7, 11)),
+        Some(PromptId::new(3, 8, 11)),
+        Some(PromptId::new(3, 7, 12)),
+    ] {
+        assert!(!frame.fits(other));
+    }
+    assert!(prepared(Content::Protected).fits(None));
+    assert!(!prepared(Content::Protected).fits(Some(id)));
 }
 
 #[test]

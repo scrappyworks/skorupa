@@ -11,10 +11,11 @@ mod idle_inhibit;
 mod subsurface_position;
 pub(crate) mod subsurface_tree;
 mod trusted;
+pub(crate) use trusted::{PromptId, tracing_requested};
 
 use std::cell::Cell;
 use std::error::Error;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use skorupa_compositor_core::frame_clock::FramePacer;
@@ -170,8 +171,10 @@ impl Window {
 pub(crate) struct ClientState {
     compositor: CompositorClientState,
     subsurfaces: AtomicUsize,
-    /// Set only for a connection made by `Compositor::add_trusted_renderer`.
-    trusted: bool,
+    /// The role generation of a connection made by
+    /// `Compositor::open_trusted_renderer`; 0 for every other connection. The
+    /// role holds only while it equals `State::trusted_generation`.
+    trusted: AtomicU64,
 }
 
 impl ClientData for ClientState {}
@@ -198,6 +201,13 @@ pub struct State {
     pub(crate) windows: Vec<Window>,
     next_window_id: u64,
     trusted_ui: Option<trusted::TrustedUi>,
+    /// The one role generation that is valid now (REQ-TRUST-002). Opening a
+    /// renderer and ending an attempt each move it on.
+    trusted_generation: u64,
+    /// The prompt in the frame last submitted, and the one in the frame last
+    /// presented. Keys reach the prompt only once it is on screen (REQ-TRUST-018).
+    submitted_prompt: Option<trusted::PromptId>,
+    presented_prompt: Option<trusted::PromptId>,
     layout: WorkspaceLayout,
     /// What the layout last said: shown windows, bottom to top.
     pub(crate) placements: Vec<Placement>,
@@ -285,6 +295,9 @@ impl State {
             windows: Vec::new(),
             next_window_id: 0,
             trusted_ui: None,
+            trusted_generation: 1,
+            submitted_prompt: None,
+            presented_prompt: None,
             layout: WorkspaceLayout::new(config.output_size.0, config.output_size.1),
             placements: Vec::new(),
             focus: None,
@@ -310,9 +323,12 @@ impl State {
         ClientState::default()
     }
 
-    pub(crate) fn new_trusted_client_state() -> ClientState {
+    /// The data of a new renderer connection. It holds the role alone: every
+    /// earlier connection loses it (REQ-TRUST-002).
+    pub(crate) fn new_trusted_client_state(&mut self) -> ClientState {
+        self.trusted_generation = self.trusted_generation.wrapping_add(1).max(1);
         ClientState {
-            trusted: true,
+            trusted: AtomicU64::new(self.trusted_generation),
             ..ClientState::default()
         }
     }
@@ -340,6 +356,7 @@ impl State {
             return;
         }
         self.session_visible = visible;
+        self.sync_trusted_focus();
         self.layout_now = self.layout_now.max(now);
         // Visibility masks activation independently of reducer events. Only
         // the layout's focused window can change activation here.
@@ -483,6 +500,7 @@ impl State {
         self.wake_drm(time);
         self.idle_activity(time);
         if !self.session_visible {
+            self.key_trusted(keycode, pressed, time);
             return;
         }
         self.advance_layout_clock(time);
@@ -881,7 +899,7 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        if trusted::holds_role(surface.wl_surface()) {
+        if self.holds_role(surface.wl_surface()) {
             if self.trusted_slot_taken(&surface) {
                 admission::resource_limit_reached(
                     surface.wl_surface(),

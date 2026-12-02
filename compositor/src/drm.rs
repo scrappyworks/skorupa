@@ -36,6 +36,7 @@ use smithay::reexports::wayland_server::protocol::wl_shm::Format;
 use smithay::utils::DeviceFd;
 
 use crate::session_lock::read_lock_clocks;
+use crate::state::PromptId;
 use crate::{Compositor, Config, frame, state::State};
 
 type Api = GbmGlesBackend<GlesRenderer, DrmDeviceFd>;
@@ -65,17 +66,17 @@ struct DrmFrames {
 
 struct PreparedFrame {
     content: Content,
-    // Whether the frame carries a trusted prompt. A cached frame is reused
-    // only for a scene that agrees (REQ-TRUST-017).
-    prompt: bool,
+    // The trusted prompt the frame carries, if any. A cached frame is reused
+    // only for the same prompt of the same lock (REQ-TRUST-017).
+    prompt: Option<PromptId>,
     rendered: frame::RenderedFrame,
     fence: Option<SyncPoint>,
     deadline: Duration,
 }
 
 impl PreparedFrame {
-    /// Whether this cached frame may stand for a scene with or without a prompt.
-    fn fits(&self, prompt: bool) -> bool {
+    /// Whether this cached frame may stand for a scene with this prompt, or none.
+    fn fits(&self, prompt: Option<PromptId>) -> bool {
         self.prompt == prompt
     }
 
@@ -421,9 +422,9 @@ impl Drm {
         scene: frame::Scene<'_>,
         content: Content,
         force_full_redraw: bool,
+        prompt: Option<PromptId>,
         now: Duration,
     ) -> Result<PreparedState, Box<dyn Error>> {
-        let prompt = scene.trusted.is_some();
         if self
             .frames
             .prepared
