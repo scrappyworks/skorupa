@@ -164,7 +164,10 @@
         }
       );
 
-      main = workspace "main" ".";
+      main = workspace "main" "." // {
+        # pwcheck links the system Linux-PAM.
+        buildInputs = [ pkgs.linux-pam ];
+      };
       compositorLibs = with pkgs; [
         libdrm
         libgbm

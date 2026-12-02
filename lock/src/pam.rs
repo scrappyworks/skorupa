@@ -1,7 +1,10 @@
-//! Policy for qualifying a Linux-PAM adapter. Does not call PAM itself.
+//! The PAM transaction policy and the native Linux-PAM backend.
 
 mod conversation;
 pub use conversation::{Conversation, Message, Response};
+
+mod native;
+pub use native::{LinuxPam, Started};
 
 mod transaction;
 pub use transaction::{Backend, OperationError, Rejection, Transaction, check};
