@@ -37,9 +37,7 @@ impl Backend for LinuxPam {
         password: Password<'a>,
     ) -> Result<Started<'a>, OperationError> {
         let dir = Path::new(PAM_DIR);
-        let service = trusted_service(service, |name| {
-            dir.join(name).is_file() && !dir.join("other").exists()
-        })?;
+        let service = trusted_service(service, |name| stack_present(dir, name))?;
         // Exact for the accepted domain: valid UTF-8 has one byte encoding.
         let user = user
             .to_str()
@@ -100,6 +98,12 @@ fn trusted_service(service: &OsStr, exists: impl Fn(&str) -> bool) -> Result<&st
                 && exists(name)
         })
         .ok_or(OperationError::Unavailable)
+}
+
+/// The named stack exists in `dir` and nothing there could stand in for a
+/// management group it lacks.
+fn stack_present(dir: &Path, name: &str) -> bool {
+    dir.join(name).is_file() && !dir.join("other").exists()
 }
 
 /// Policy denials. Everything else, including conversation and system
