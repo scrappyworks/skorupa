@@ -1,11 +1,103 @@
-use std::net::{TcpListener, TcpStream};
-use std::os::fd::OwnedFd;
+use std::io::{IoSlice, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener, UnixStream};
+use std::thread;
+use std::time::Duration;
 
-use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
+use rustix::net::{
+    AddressFamily, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, SocketFlags, SocketType,
+    sendmsg, socket_with,
+};
+use skorupa_protocol::{
+    Attempt, Challenge, CompositorInstance, LockEpoch, MAX_FRAME_LEN, Message, SessionId,
+};
 
-use super::adopt;
+use super::{ServeError, adopt, receive_challenge};
+
+fn challenge(attempt: u32) -> Challenge {
+    Challenge {
+        compositor_instance: CompositorInstance([7; 16]),
+        session: SessionId::new(b"c2").unwrap(),
+        epoch: LockEpoch(4),
+        attempt: Attempt(attempt),
+    }
+}
+
+/// A credential channel that already holds `frame` and EOF.
+fn credential(frame: &[u8]) -> OwnedFd {
+    let (mut ui, authd) = UnixStream::pair().unwrap();
+    ui.write_all(frame).unwrap();
+    ui.shutdown(Shutdown::Write).unwrap();
+    authd.into()
+}
+
+fn send(compositor: &UnixStream, challenge: Challenge, fds: &[OwnedFd]) {
+    let mut bytes = [0; MAX_FRAME_LEN];
+    let len = Message::Challenge(challenge).encode(&mut bytes).unwrap();
+    send_part(compositor, &bytes[..len], fds);
+}
+
+fn send_part(compositor: &UnixStream, bytes: &[u8], fds: &[OwnedFd]) {
+    let borrowed: Vec<_> = fds.iter().map(AsFd::as_fd).collect();
+    let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    if !borrowed.is_empty() {
+        assert!(control.push(SendAncillaryMessage::ScmRights(&borrowed)));
+    }
+    let slices = [IoSlice::new(bytes)];
+    sendmsg(compositor, &slices, &mut control, SendFlags::empty()).unwrap();
+}
+
+#[test]
+fn req_auth_018_each_challenge_comes_with_its_own_channel() {
+    let (compositor, authd) = UnixStream::pair().unwrap();
+    send(&compositor, challenge(1), &[credential(b"one")]);
+    send(&compositor, challenge(2), &[credential(b"two")]);
+    for (attempt, expected) in [(1, "one"), (2, "two")] {
+        let (held, mut channel) = receive_challenge(&authd).unwrap().unwrap();
+        let mut text = String::new();
+        channel.read_to_string(&mut text).unwrap();
+        assert_eq!((held, text.as_str()), (challenge(attempt), expected));
+    }
+    drop(compositor);
+    assert!(receive_challenge(&authd).unwrap().is_none());
+}
+
+#[test]
+fn req_auth_020_any_other_descriptor_or_channel_is_refused() {
+    let datagram = OwnedFd::from(UnixDatagram::pair().unwrap().0);
+    for fds in [
+        vec![],
+        vec![credential(b""), credential(b"")],
+        vec![datagram],
+    ] {
+        let (compositor, authd) = UnixStream::pair().unwrap();
+        send(&compositor, challenge(1), &fds);
+        let result = receive_challenge(&authd);
+        assert!(
+            matches!(result, Err(ServeError::Descriptors)),
+            "{}",
+            fds.len()
+        );
+    }
+}
+
+#[test]
+fn req_auth_020_a_descriptor_in_a_later_part_of_the_frame_counts() {
+    let (compositor, authd) = UnixStream::pair().unwrap();
+    let mut bytes = [0; MAX_FRAME_LEN];
+    let len = Message::Challenge(challenge(1)).encode(&mut bytes).unwrap();
+    send_part(&compositor, &bytes[..4], &[credential(b"")]);
+    let reader = thread::spawn(move || receive_challenge(&authd));
+    thread::sleep(Duration::from_millis(50));
+    send_part(&compositor, &bytes[4..len], &[credential(b"")]);
+    assert!(matches!(
+        reader.join().unwrap(),
+        Err(ServeError::Descriptors)
+    ));
+}
 
 #[test]
 fn req_auth_020_only_a_connected_unix_stream_is_adopted() {

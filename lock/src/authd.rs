@@ -18,7 +18,7 @@ use crate::password::PasswordBuffer;
 mod challenge;
 mod serve;
 pub use challenge::Challenges;
-pub use serve::{NotAConnection, adopt};
+pub use serve::{NotAConnection, ServeError, adopt, receive_challenge};
 
 /// Sends one password frame on a fresh `pwcheck` connection, half-closes it
 /// and reads the single reply byte. Every I/O step is bounded by `deadline`.
