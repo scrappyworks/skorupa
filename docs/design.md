@@ -93,20 +93,27 @@ stateDiagram-v2
 - **polkit** prompts are drawn by `lock/ui`. The bridge registers the agent and receives each
   `BeginAuthentication` with its action id, message and cookie. It admits one request at a time,
   with one more waiting; any further request is declined at once with a busy error, before a
-  helper connection is opened. polkit's helper (`polkit-agent-helper-1`) runs PAM as root and
+  helper connection is opened. A waiting request that polkitd cancels is removed and settled by
+  the bridge, and a cancel that races with a handoff wins. Setup (helper connection, two
+  writes, handoff to the compositor) has a deadline of 10 seconds enforced by the bridge, which
+  on expiry closes the descriptors it owns, settles the call and frees the slot. polkit's helper (`polkit-agent-helper-1`) runs PAM as root and
   reports to polkitd itself; the bridge never starts it. It is started per connection by
   polkit's own socket unit, which needs systemd with that unit enabled and a kernel with
-  `SO_PEERPIDFD`. Without them the bridge does not register the agent and polkit prompts fail
-  closed with a structured error; there is no fallback path. The bridge picks the user for the
+  `SO_PEERPIDFD`. Without them the bridge does not register the agent, logs a structured error
+  and polkit leaves the action unauthorized (polkit reports no agent, not an error of the
+  bridge); there is no fallback path, and the VM test checks that outcome. The bridge picks the user for the
   helper from the identities that `BeginAuthentication` offers (the session user if offered,
   else the first offered user; none means the request is declined), connects to the socket as
-  the desktop user, sends that user and the cookie, and at once passes the connected
+  the desktop user, writes that user and then the cookie, one line each, as the helper expects,
+  and at once passes the connected
   descriptor to the compositor, which passes it to `lock/ui` as that prompt's credential
   channel; each sender closes its own copy once the next process holds the descriptor. The
   bridge then neither reads nor writes the stream, so the PAM conversation (prompts, info
   text, the password) is seen only by `lock/ui` and the helper. Beside the descriptor the
-  bridge passes the action id and message, cut to 256 bytes each, and `lock/ui` draws them in
-  a field apart from the PAM text so that the user sees which action the password authorizes.
+  bridge passes the action id and message, and `lock/ui` draws them in a field apart from the
+  PAM text so that the user sees which action the password authorizes. An action id over 256
+  bytes is declined before any credential is asked, because a shortened id could name another
+  action; a message over 256 bytes is cut at a character boundary and marked as cut.
   `lock/ui` reads lines of at most 1 KiB, allows at most 8 exchanges and 120 seconds, and
   ends the prompt as failed on anything longer or malformed. The helper reads each answer into
   a 512-byte buffer with its newline, so an answer is at most 510 bytes. A prompt ends with a
@@ -114,7 +121,28 @@ stateDiagram-v2
   the reply to `BeginAuthentication`; the status grants nothing, because polkitd decides from
   the helper's own report for the cookie. `CancelAuthentication(cookie)` makes the bridge tell
   the compositor to dismiss the prompt of that cookie and close its stream; a late status is
-  ignored. `authd` stays free of D-Bus and of polkit (REQ-AUTH-010, REQ-AUTH-012). Whether the
+  ignored. A bus name is not an identity, so the bridge answers `BeginAuthentication` and
+  `CancelAuthentication` only when the message's sender is the unique name that owned
+  `org.freedesktop.PolicyKit1` when the agent registered, and the bus daemon's credentials for that
+  connection (user id and process) still equal those recorded then; any other caller is declined
+  before a slot or a helper connection is used. The cookie is polkit's secret for the request: it
+  stays out of logs, `Debug` output and the prompt text, and is sent only to the helper and in the
+  descriptor handoff. Before the compositor passes a descriptor on, it checks the peer of the
+  stream with `SO_PEERPIDFD`: the peer's cgroup must be an instance of polkit's helper unit
+  (`polkit-agent-helper@.service`), so a bridge cannot name another process as the recipient of the
+  password; a descriptor that fails the check is closed and the request is failed. The polkit
+  handoff (descriptor, cookie, action id and message of up to 256 bytes) uses its own bounded
+  channel with descriptor passing, apart from the 64-byte logind channel of REQ-PROTO-015 and from
+  the unlock control channel; their decoders stay disjoint. The stock helper copies the password
+  once and does not wipe its stack buffer (polkit 128), which Skorupa's rule against stray password copies
+  forbids for Skorupa's own code: the polkit agent stays disabled by default until the selected
+  helper is verified to wipe it, and this is recorded as a known gap until then. The prompt statuses map to replies as follows: completed returns success
+  (polkitd still decides from the helper's report), failed returns
+  `org.freedesktop.PolicyKit1.Error.Failed`, and cancelled returns
+  `org.freedesktop.PolicyKit1.Error.Cancelled`. When the compositor channel closes or `lock/ui` ends
+  without a status, the bridge settles the request as failed at once, and at the latest when the
+  120-second limit of the prompt plus the 10-second setup deadline has passed; a descriptor handed
+  over after that point is refused by telling the compositor to dismiss the cookie's prompt. `authd` stays free of D-Bus and of polkit (REQ-AUTH-010, REQ-AUTH-012). Whether the
   helper accepts this on a stock NixOS polkit is checked by the VM test of REQ-AUTH-012 before
   any code relies on it.
 
