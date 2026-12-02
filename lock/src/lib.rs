@@ -23,3 +23,5 @@ pub mod password;
 pub mod pam;
 
 pub mod authd;
+
+pub mod ui;
