@@ -370,7 +370,8 @@
             # the host architecture only; full qemu adds every emulated one.
             pkgs.qemu_kvm
           ];
-          buildInputs = compositorLibs;
+          # The lock tests and pwcheck link the system Linux-PAM.
+          buildInputs = compositorLibs ++ main.buildInputs;
           # wlcs installs its test runner outside bin/.
           WLCS_BIN = "${pkgs.wlcs}/libexec/wlcs/wlcs";
         };
