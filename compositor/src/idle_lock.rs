@@ -1,7 +1,7 @@
 //! Adapter of the idle-lock reducer (REQ-LOCK-005). The timer lives here, in
 //! the compositor, so a stopped shell does not turn auto-lock off.
 
-use std::io::{self, Error, ErrorKind};
+use std::io::{self, ErrorKind};
 use std::time::Duration;
 
 use skorupa_compositor_core::idle::{self, Effect, Timeout};
@@ -20,16 +20,10 @@ impl State {
     /// request does.
     pub(crate) fn enable_idle_lock(&mut self, timeout: Timeout, now: Clocks) -> io::Result<()> {
         if self.idle_lock.is_some() {
-            return Err(Error::new(
-                ErrorKind::AlreadyExists,
-                "idle lock already enabled",
-            ));
+            return Err(ErrorKind::AlreadyExists.into());
         }
         if self.session_lock.is_none() {
-            return Err(Error::new(
-                ErrorKind::NotFound,
-                "no session lock to request",
-            ));
+            return Err(ErrorKind::NotFound.into());
         }
         self.idle_lock = Some(IdleLock {
             state: idle::State::start(timeout),
@@ -49,23 +43,21 @@ impl State {
         effects.contains(&Effect::RequestLock)
     }
 
-    /// Input of the user. Only a running timer is moved.
+    /// Input that arrives after the deadline finds the session locked first.
     pub(crate) fn idle_activity(&mut self, now: Duration) {
-        self.idle_step(now, idle::Event::Activity);
+        if self.idle_step(now, idle::Event::Activity) {
+            self.lock_event(lock::Event::LockRequested);
+        }
     }
 
     /// Follows the lock reducer: the timer runs while the session is unlocked.
     pub(crate) fn idle_lock_changed(&mut self) {
-        let Some(session) = &self.session_lock else {
+        let (Some(session), Some(idle)) = (&self.session_lock, &mut self.idle_lock) else {
             return;
         };
-        let (locked, now) = (
-            session.phase() != lock::Phase::Unlocked,
-            session.now.monotonic,
-        );
-        if let Some(idle) = &mut self.idle_lock
-            && idle.locked != locked
-        {
+        let locked = session.phase() != lock::Phase::Unlocked;
+        let now = session.now.monotonic;
+        if idle.locked != locked {
             idle.locked = locked;
             self.idle_step(now, idle::Event::LockChanged { locked });
         }

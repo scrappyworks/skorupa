@@ -406,7 +406,6 @@ fn wake_with_queued_flip(
     Err("the delayed KMS completion did not release its slot".into())
 }
 
-/// Arms the idle lock once the test asks for it. True when it did.
 fn start_idle_lock(
     compositor: &mut Compositor,
     control: &Path,

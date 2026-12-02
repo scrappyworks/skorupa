@@ -131,8 +131,7 @@ with subtest("seat loss invalidates an open verdict before the next cover"):
     signal("answer-7")
     verify_frame("seat-return-unlocked", covered=False)
 
-with subtest("idle time locks the session with no shell running"):
-    # This guest runs no shell at all: only the compositor's timer can lock.
+with subtest("idle time locks the session; this guest runs no shell"):
     machine.fail("pgrep -x skorupa")
     signal("idle-lock")
     machine.wait_for_file(f"{control}/challenge-8", timeout=timedelta(seconds=20))
