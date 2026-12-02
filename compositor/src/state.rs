@@ -1066,8 +1066,12 @@ mod tests {
         tracing::subscriber::with_default(recorder.clone(), || {
             let now = Duration::from_secs(1);
             state.set_session_visible(false, now);
-            for code in CANARY {
+            // Release all but the last key; it stays down across the reopening.
+            for (index, code) in CANARY.into_iter().enumerate() {
                 state.key(code, true, now);
+                if index + 1 < CANARY.len() {
+                    state.key(code, false, now);
+                }
             }
             // A key left down while hidden must not survive the reopening.
             state.set_session_visible(true, now);
@@ -1079,6 +1083,8 @@ mod tests {
                 state.key(code, false, now);
             }
         });
+        // The `log` fallback of `tracing` is capped at compile time too.
+        assert!(log::STATIC_MAX_LEVEL <= log::LevelFilter::Debug);
         let events = recorder.0.lock().unwrap();
         assert!(events.is_empty(), "key input logged: {events:?}");
         assert!(keyboard.pressed_keys().is_empty());
