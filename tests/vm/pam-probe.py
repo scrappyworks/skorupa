@@ -237,6 +237,12 @@ if mode == "--worker":
         raise AssertionError("worker invoked the PAM fallback stack")
     print(f"missing service: worker={Outcome.UNAVAILABLE.value}")
 
+    # REQ-AUTH-005: Linux-PAM falls back per group. pamtester runs `other`'s
+    # account checks for a stack without one; the worker has no `other`.
+    auth_only = "skorupa-oracle-auth-only"
+    expect_process(auth_only, [], valid, "stack without account", Outcome.DENIED, (secret,))
+    print(f"stack without account: worker={Outcome.DENIED.value}")
+
     no_prompt = "skorupa-oracle-no-prompt"
     if not (Path("/etc/pam.d") / no_prompt).is_file():
         raise AssertionError("the no-prompt test is missing its named service")

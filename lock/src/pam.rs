@@ -4,7 +4,7 @@ mod conversation;
 pub use conversation::{Conversation, Message, Response};
 
 mod native;
-pub use native::{LinuxPam, Started};
+pub use native::{LinuxPam, PAM_DIR, Started};
 
 mod transaction;
 pub use transaction::{Backend, OperationError, Rejection, Transaction, check};

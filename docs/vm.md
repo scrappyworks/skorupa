@@ -98,7 +98,7 @@ nix build --no-link .#checks.x86_64-linux.vm-pwcheck-socket --print-build-logs
 ```
 
 The guest imports `nixosModules.pwcheck` (`lock/nixos/pwcheck.nix`) for the
-synthetic user `probe` and the default NixOS `skorupa-lock` PAM stack. As
+synthetic user `probe` and its explicit `skorupa-lock` stack in `/etc/skorupa/pam.d`. As
 `probe`, a correct password gets reply byte 0, a wrong one 1, a malformed
 frame 2, and a correct retry after a denial 0 again; another user cannot
 connect. The test reads the unit's `User`, capability sets and
@@ -112,8 +112,8 @@ nix build --no-link .#checks.x86_64-linux.vm-authd-session --print-build-logs
 
 The DRM compositor locks at start and sends challenges to
 `skorupa-authd-vm`, which runs the real `Challenges`, `judge` and
-`ask_pwcheck` against the installed `skorupa-pwcheck` socket and the
-default NixOS `skorupa-lock` stack. Until `lock/ui` exists, a guest helper
+`ask_pwcheck` against the installed `skorupa-pwcheck` socket and the module's
+explicit `skorupa-lock` stack. Until `lock/ui` exists, a guest helper
 writes the frame to a per-attempt connection on `credential.sock`. A wrong
 password yields a denied verdict and the session stays locked; the correct
 password on the next attempt yields a granted verdict and `Unlocked`.

@@ -61,6 +61,10 @@ pkgs.testers.runNixOSTest {
           ${password}
           account requisite ${modules}/pam_unix.so
         '';
+        # REQ-AUTH-005: no account group; /etc/pam.d/other would supply one.
+        skorupa-oracle-auth-only.text = ''
+          ${password}
+        '';
         skorupa-oracle-no-prompt.text = ''
           auth requisite ${modules}/pam_exec.so quiet type=auth ${markAuth} no-prompt
           auth requisite ${modules}/pam_debug.so auth=success
@@ -74,6 +78,10 @@ pkgs.testers.runNixOSTest {
           account requisite ${modules}/pam_unix.so
         '';
       };
+      # The worker reads only /etc/skorupa/pam.d: the named fixtures, no `other`.
+      environment.etc = pkgs.lib.mapAttrs' (
+        name: service: pkgs.lib.nameValuePair "skorupa/pam.d/${name}" { inherit (service) text; }
+      ) (pkgs.lib.filterAttrs (name: _: pkgs.lib.hasPrefix "skorupa-oracle-" name) config.security.pam.services);
       environment.systemPackages = [ probe ];
     };
 
