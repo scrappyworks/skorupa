@@ -135,6 +135,19 @@ mod tests {
         }
     }
 
+    /// REQ-LOCK-017: the two logind reports stay apart on the way in.
+    #[test]
+    fn req_lock_017_lock_and_unlock_reports_map_to_their_own_events() {
+        assert!(matches!(
+            lock_event(Report::LockRequested),
+            Event::LockRequested
+        ));
+        assert!(matches!(
+            lock_event(Report::LogindUnlock),
+            Event::LogindUnlock
+        ));
+    }
+
     #[test]
     fn req_auth_011_the_bridge_never_hears_of_an_unlock() {
         assert_eq!(order(Effect::Unlock { epoch: 1 }), None);
@@ -150,5 +163,85 @@ mod tests {
             order(Effect::LockAcknowledged { epoch: 4 }),
             Some(Order::LockAcknowledged { epoch }) if epoch.0 == 4
         ));
+    }
+
+    /// REQ-LOCK-026 and REQ-LOCK-024 through the mapping: the release order
+    /// names the nonce and the hold token, and only that token's report ends
+    /// the hold.
+    #[test]
+    fn req_lock_026_the_hold_ends_only_on_the_token_of_its_release_order() {
+        let now = Clocks::exact(Duration::from_secs(1), Duration::from_secs(1));
+        let request = Report::PrepareForSleep { nonce: 7 };
+        let (state, effects) = step(
+            locked(),
+            Input {
+                now,
+                event: lock_event(request),
+            },
+        );
+        let orders: Vec<_> = effects.iter().copied().filter_map(order).collect();
+        let Some(&Order::ReleaseSleepInhibitor { nonce, token }) = orders
+            .iter()
+            .find(|o| matches!(o, Order::ReleaseSleepInhibitor { .. }))
+        else {
+            panic!("no release order in {orders:?}");
+        };
+        assert_eq!((nonce, token.instance.0), (7, [1; 16]));
+        assert!(state.sleep_held());
+        let over = |generation| Report::SleepOver {
+            token: bridge::HoldToken {
+                generation,
+                ..token
+            },
+        };
+        let later = Input {
+            now,
+            event: lock_event(over(token.generation + 1)),
+        };
+        assert!(step(state, later).0.sleep_held());
+        // The full token counts: this generation under another instance does nothing.
+        let other = bridge::HoldToken {
+            instance: CompositorInstance([9; 16]),
+            ..token
+        };
+        let foreign = Input {
+            now,
+            event: lock_event(Report::SleepOver { token: other }),
+        };
+        assert!(step(state, foreign).0.sleep_held());
+        let ends = Input {
+            now,
+            event: lock_event(over(token.generation)),
+        };
+        let (state, _) = step(state, ends);
+        assert!(!state.sleep_held());
+        // A later sleep opens a new hold; the report of the earlier hold's own
+        // token, replayed in it, does not end it.
+        let next = Input {
+            now,
+            event: lock_event(Report::PrepareForSleep { nonce: 8 }),
+        };
+        let (state, effects) = step(state, next);
+        assert!(state.sleep_held());
+        let current = effects
+            .iter()
+            .copied()
+            .filter_map(order)
+            .find_map(|o| match o {
+                Order::ReleaseSleepInhibitor { token, .. } => Some(token),
+                _ => None,
+            })
+            .expect("a release order for the second sleep");
+        assert_ne!(current.generation, token.generation);
+        let replay = Input {
+            now,
+            event: lock_event(over(token.generation)),
+        };
+        assert!(step(state, replay).0.sleep_held());
+        let ends = Input {
+            now,
+            event: lock_event(over(current.generation)),
+        };
+        assert!(!step(state, ends).0.sleep_held());
     }
 }
