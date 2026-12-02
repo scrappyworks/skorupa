@@ -3,8 +3,12 @@
 use std::io::{self, Read};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
+use rustix::net::{
+    AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with, sockopt,
+};
 use skorupa_protocol::password::Password;
 use skorupa_protocol::{Outcome, Verdict};
 
@@ -47,6 +51,26 @@ pub fn ask_pwcheck(
         [2] => Some(WorkerOutcome::Unavailable),
         _ => None,
     }
+}
+
+/// Connects to the `pwcheck` socket at `path`. On Linux `SO_SNDTIMEO` bounds
+/// an `AF_UNIX` connect that waits for a full backlog, so this returns by
+/// `deadline`.
+///
+/// # Errors
+/// Returns the socket error, `TimedOut` if the deadline has already passed,
+/// or `WouldBlock` if the backlog stayed full until it.
+pub fn connect_pwcheck(path: &Path, deadline: Instant) -> io::Result<UnixStream> {
+    let left = remaining(deadline).ok_or(io::ErrorKind::TimedOut)?;
+    let socket = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )?;
+    sockopt::set_socket_timeout(&socket, sockopt::Timeout::Send, Some(left))?;
+    connect(&socket, &SocketAddrUnix::new(path)?)?;
+    Ok(UnixStream::from(socket))
 }
 
 /// Only an accepted check grants. Denial, unavailability and any failure to

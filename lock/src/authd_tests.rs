@@ -167,3 +167,26 @@ mod judging {
         }
     }
 }
+
+#[test]
+fn req_auth_003_connect_returns_by_the_deadline_on_a_full_backlog() {
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, listen, socket};
+
+    let path = std::env::temp_dir().join(format!("skorupa-pwcheck-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let listener = socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+    bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+    // A backlog of 0 admits one pending peer; the next connect must wait.
+    listen(&listener, 0).unwrap();
+    let deadline = || Instant::now() + Duration::from_millis(50);
+    let first = super::connect_pwcheck(&path, deadline());
+    let started = Instant::now();
+    let second = super::connect_pwcheck(&path, deadline());
+    let elapsed = started.elapsed();
+    let late = super::connect_pwcheck(&path, Instant::now());
+    std::fs::remove_file(&path).unwrap();
+    assert!(first.is_ok());
+    assert!(second.is_err());
+    assert!(elapsed < Duration::from_millis(300), "{elapsed:?}");
+    assert_eq!(late.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+}

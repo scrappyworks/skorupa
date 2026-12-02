@@ -8,11 +8,11 @@
 use std::error::Error;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use skorupa_lock::authd::{Challenges, judge};
+use skorupa_lock::authd::{Challenges, connect_pwcheck, judge};
 use skorupa_protocol::{MAX_FRAME_LEN, Message, Outcome, PREFIX_LEN, decode, frame_len};
 
 const PWCHECK: &str = "/run/skorupa-pwcheck.sock";
@@ -42,8 +42,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         number += 1;
         let deadline = Instant::now() + ATTEMPT_LIMIT;
-        let Some(verdict) = judge(&mut challenges, || UnixStream::connect(PWCHECK), deadline)
-        else {
+        let Some(verdict) = judge(
+            &mut challenges,
+            || connect_pwcheck(Path::new(PWCHECK), deadline),
+            deadline,
+        ) else {
             continue;
         };
         let len = Message::Verdict(verdict).encode(&mut bytes)?;
