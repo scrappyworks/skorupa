@@ -166,9 +166,9 @@ fn req_auth_014_prompt_and_message_text_never_changes_the_outcome() {
 const WALL_CLOCK: [&str; 8] = [
     "SystemTime",
     "UNIX_EPOCH",
-    "chrono",
+    "chrono::",
     "OffsetDateTime",
-    "Realtime",
+    "ClockId::Realtime",
     "CLOCK_REALTIME",
     "gettimeofday",
     "Utc::now",

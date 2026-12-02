@@ -561,18 +561,37 @@ fn req_auth_001_matching_verdict_unlocks_exactly_once() {
 /// give the same effects, so the decision does not read the wall clock.
 #[test]
 fn req_auth_014_the_decision_does_not_depend_on_the_clock_origin() {
-    fn run(origin: Duration) -> (Vec<Vec<Effect>>, Phase) {
+    fn run(origin: Duration, wait: Duration) -> (Vec<Vec<Effect>>, Phase) {
         let mut rig = Rig::start_at(Clocks::exact(origin, origin));
         let mut trace = vec![rig.present(Content::Protected), rig.bridge_report()];
         let binding = rig.open_attempt();
+        // The verdict comes `wait` after the attempt opened.
+        rig.now.monotonic += wait;
+        rig.now.boottime += wait;
         trace.push(rig.verdict(binding, Outcome::Granted));
         (trace, rig.state.phase())
     }
-    let (early, phase) = run(Duration::from_secs(100));
-    assert_eq!(phase, Phase::Unlocked);
-    for origin in [Duration::ZERO, Duration::from_secs(4_000_000_000)] {
-        assert_eq!(run(origin), (early.clone(), phase), "{origin:?}");
+    let edge = Duration::from_millis(10);
+    for wait in [
+        Duration::ZERO,
+        ATTEMPT_TIMEOUT - edge,
+        ATTEMPT_TIMEOUT + edge,
+    ] {
+        let (early, phase) = run(Duration::from_secs(100), wait);
+        for origin in [Duration::ZERO, Duration::from_secs(4_000_000_000)] {
+            assert_eq!(
+                run(origin, wait),
+                (early.clone(), phase),
+                "{origin:?} {wait:?}"
+            );
+        }
     }
+    // The edges differ from each other, so the loop tests the deadline.
+    assert_eq!(
+        run(Duration::ZERO, ATTEMPT_TIMEOUT - edge).1,
+        Phase::Unlocked
+    );
+    assert_eq!(run(Duration::ZERO, ATTEMPT_TIMEOUT + edge).1, Phase::Locked);
 }
 
 /// REQ-AUTH-014: the reducer and the code that reads its clocks name no
