@@ -90,13 +90,19 @@ stateDiagram-v2
   loop, first frame after resume, a `CLOCK_BOOTTIME` jump. A compositor crash returns to the
   greeter, which asks for the password.
 - **Idle lock** lives in the compositor.
-- **polkit** prompts are drawn by `lock/ui`. The bridge registers the agent and, for each cookie,
-  starts polkit's own helper (`polkit-agent-helper-1`), which runs PAM as root and reports to
-  polkitd itself. The bridge creates the helper's input pipe and sends the write end to the
-  compositor, which passes it to `lock/ui` as that prompt's credential channel, so the password
-  goes from `lock/ui` to the helper and never through the bridge, the compositor or `authd`. The
-  bridge reads only the helper's status lines and relays them as bounded, non-secret messages.
-  `authd` stays free of D-Bus and of polkit (REQ-AUTH-010, REQ-AUTH-012).
+- **polkit** prompts are drawn by `lock/ui`. The bridge registers the agent and receives each
+  `BeginAuthentication` with its cookie. polkit's helper (`polkit-agent-helper-1`) runs PAM as
+  root and reports to polkitd itself; on a system with systemd it is started per connection by
+  polkit's own socket unit, so the bridge never starts it. The bridge connects to that socket
+  as the user, sends the user and cookie that the helper expects, and at once passes the
+  connected descriptor to the compositor, which passes it to `lock/ui` as that prompt's
+  credential channel. The bridge then neither reads nor writes the stream, so the PAM
+  conversation (prompts, info text, the password) is seen only by `lock/ui` and the helper. A
+  prompt ends with a structured status from `lock/ui` (completed, failed, cancelled), which the
+  bridge turns into the reply to `BeginAuthentication`. The status cannot grant anything: polkitd
+  decides from the helper's own report for the cookie. `authd` stays free of D-Bus and of polkit
+  (REQ-AUTH-010, REQ-AUTH-012). Whether the helper accepts this on a stock NixOS polkit is
+  checked by the VM test of REQ-AUTH-012 before any code relies on it.
 
 ## Permissions
 
