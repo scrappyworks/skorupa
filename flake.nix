@@ -204,6 +204,14 @@
         cargoBuildExtraArgs = "--bin skorupa-compositor --example skorupa-vm-client --example skorupa-lock-vm";
       });
 
+      # The standalone worker, in a debug build like the other VM binaries.
+      pwcheck = package (main // {
+        pname = "skorupa-pwcheck";
+        CARGO_PROFILE = "dev";
+        cargoExtraArgs = "--locked --bin skorupa-pwcheck";
+        meta.mainProgram = "skorupa-pwcheck";
+      });
+
       script =
         name: tools: command:
         pkgs.runCommand "skorupa-${name}" { nativeBuildInputs = tools; } ''
@@ -230,6 +238,11 @@
         vm-logind = import ./tests/vm/logind.nix { inherit pkgs; };
 
         vm-pam-oracle = import ./tests/vm/pam-oracle.nix { inherit pkgs; };
+
+        vm-pwcheck = import ./tests/vm/pam-oracle.nix {
+          inherit pkgs;
+          worker = pwcheck;
+        };
 
         vm-session = import ./tests/vm/session.nix {
           inherit pkgs;
