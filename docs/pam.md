@@ -39,3 +39,26 @@ exact. Authentication and account checks pass `PAM_SILENT` and
 `PAM_DISALLOW_NULL_AUTHTOK`. Policy codes (`AUTH_ERR`, `PERM_DENIED`,
 `USER_UNKNOWN`, `MAXTRIES`, `ACCT_EXPIRED`, `NEW_AUTHTOK_REQD`,
 `AUTHTOK_EXPIRED`) are denials; every other code is `Unavailable`.
+
+## Reference lockers
+
+Sequences read from upstream sources on 2026-12-02; differences are
+deliberate, not gaps.
+
+| Locker | Calls | Flags | User check | `pam_end` status |
+| --- | --- | --- | --- | --- |
+| Swaylock (`pam.c`) | `pam_authenticate` until success, `pam_setcred(PAM_REFRESH_CRED)` | 0 | none | checked |
+| Hyprlock (`src/auth/Pam.cpp`) | `pam_authenticate`, sets `PAM_FAIL_DELAY` | 0 | none | ignored |
+| COSMIC (`cosmic-greeter` `src/locker.rs`, `pam-client`) | `pam_authenticate`, `pam_acct_mgmt` | `NONE` | none | dropped |
+| Skorupa `pwcheck` | `pam_authenticate`, `PAM_USER`, `pam_acct_mgmt`, `PAM_USER`, `pam_end` | `SILENT \| DISALLOW_NULL_AUTHTOK` | exact bytes, twice | checked |
+
+- Swaylock and Hyprlock skip `pam_acct_mgmt`, so an expired or locked
+  account with a valid password unlocks them; REQ-AUTH-005 forbids that.
+- No `pam_setcred`: `pwcheck` is a separate root process that exits at once,
+  so refreshed credentials would land in the wrong process (REQ-AUTH-006).
+  Kerberos ticket refresh on unlock is out of scope.
+- `PAM_SILENT` drops module messages that the lock UI could not show anyway;
+  the conversation still accepts them. The module's fail delay is kept as a
+  brake on guessing.
+- One attempt per process: retries are new connections, as `vm-pwcheck-socket`
+  checks.
