@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use pam_client2::{ConversationHandler, ErrorCode};
 use skorupa_protocol::password::Password;
 
-use super::{Handler, map, trusted_service};
+use super::{Handler, map, stack_present, trusted_service};
 use crate::pam::{Conversation, OperationError};
 
 const SECRET: &[u8] = b"synthetic \xff secret";
@@ -117,4 +117,19 @@ fn req_auth_005_adapter_failure_after_delivery_latches() {
     handler.text_info(c"later");
     assert!(policy.failed());
     assert!(!policy.permits_acceptance());
+}
+
+#[test]
+fn req_auth_005_an_other_stack_in_the_directory_refuses_every_service() {
+    let dir = std::env::temp_dir().join(format!("skorupa-pam-dir-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("skorupa-lock"), "").unwrap();
+    let present = stack_present(&dir, "skorupa-lock");
+    let missing = stack_present(&dir, "skorupa-other-name");
+    std::fs::write(dir.join("other"), "").unwrap();
+    let shadowed = stack_present(&dir, "skorupa-lock");
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(present);
+    assert!(!missing);
+    assert!(!shadowed);
 }

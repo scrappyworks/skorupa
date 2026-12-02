@@ -35,19 +35,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (Message::Challenge(challenge), _) = decode(&bytes[..len])? else {
             return Err("unexpected message from the compositor".into());
         };
-        if !challenges.admit(challenge) {
+        fs::write(control.join(format!("challenge-{}", number + 1)), [])?;
+        let (credential, _) = credentials.accept()?;
+        if !challenges.admit(challenge, credential) {
             continue;
         }
         number += 1;
-        fs::write(control.join(format!("challenge-{number}")), [])?;
-        let (credential, _) = credentials.accept()?;
         let deadline = Instant::now() + ATTEMPT_LIMIT;
-        let Some(verdict) = judge(
-            &mut challenges,
-            &credential,
-            || UnixStream::connect(PWCHECK),
-            deadline,
-        ) else {
+        let Some(verdict) = judge(&mut challenges, || UnixStream::connect(PWCHECK), deadline)
+        else {
             continue;
         };
         let len = Message::Verdict(verdict).encode(&mut bytes)?;

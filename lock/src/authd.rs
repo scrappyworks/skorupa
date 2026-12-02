@@ -39,6 +39,8 @@ pub fn ask_pwcheck(
             Ok(_) | Err(_) => return None,
         }
     }
+    // A reply completed after the deadline is no reply.
+    remaining(deadline)?;
     match reply.get(..len)? {
         [0] => Some(WorkerOutcome::Accepted),
         [1] => Some(WorkerOutcome::Denied),
@@ -58,7 +60,7 @@ pub fn verdict_outcome(reply: Option<WorkerOutcome>) -> Outcome {
 }
 
 /// Judges the held challenge once (REQ-AUTH-018, REQ-AUTH-019): claims its
-/// check, reads one password frame and EOF from its credential channel, asks
+/// check, reads one password frame and EOF from the channel admitted with it, asks
 /// `pwcheck` through `connect` and returns the verdict for that binding.
 /// `None` only if no unclaimed challenge is held; the channel is then left
 /// unread. A bad credential or any `pwcheck` failure is a denial. `deadline`
@@ -66,13 +68,12 @@ pub fn verdict_outcome(reply: Option<WorkerOutcome>) -> Outcome {
 #[must_use]
 pub fn judge(
     challenges: &mut Challenges,
-    credential: &UnixStream,
     connect: impl FnOnce() -> io::Result<UnixStream>,
     deadline: Instant,
 ) -> Option<Verdict> {
-    let challenge = challenges.claim_check()?;
+    let (challenge, credential) = challenges.claim_check()?;
     let reply = PasswordBuffer::default()
-        .read_socket_request_with(credential, deadline, |password| {
+        .read_socket_request_with(&credential, deadline, |password| {
             ask_pwcheck(connect().ok()?, &password, deadline)
         })
         .ok()
