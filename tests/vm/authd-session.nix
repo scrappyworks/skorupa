@@ -43,18 +43,34 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     control = "${control}"
     machine.succeed("skorupa-vm-credential set")
-    machine.wait_for_file(f"{control}/phase-locked")
+    machine.wait_for_file(f"{control}/phase-1-locked")
 
     with subtest("wrong password keeps the session locked"):
         machine.wait_for_file(f"{control}/challenge-1")
         machine.succeed("skorupa-vm-credential send wrong")
         machine.wait_for_file(f"{control}/verdict-1-denied")
-        machine.succeed(f"test ! -e {control}/phase-unlocked")
+        machine.succeed(f"test ! -e {control}/phase-2-unlocked")
 
     with subtest("correct password on the next attempt unlocks"):
         machine.wait_for_file(f"{control}/challenge-2")
         machine.succeed("skorupa-vm-credential send correct")
         machine.wait_for_file(f"{control}/verdict-2-granted")
-        machine.wait_for_file(f"{control}/phase-unlocked")
+        machine.wait_for_file(f"{control}/phase-2-unlocked")
+
+    with subtest("an expired account stays locked with the correct password"):
+        machine.succeed("chage -E 0 alice")
+        machine.succeed(f"touch {control}/lock-1")
+        machine.wait_for_file(f"{control}/phase-3-locked")
+        machine.wait_for_file(f"{control}/challenge-3")
+        machine.succeed("skorupa-vm-credential send correct")
+        machine.wait_for_file(f"{control}/verdict-3-denied")
+        machine.succeed(f"test ! -e {control}/phase-4-unlocked")
+
+    with subtest("the restored account unlocks on the next attempt"):
+        machine.succeed("chage -E -1 alice")
+        machine.wait_for_file(f"{control}/challenge-4")
+        machine.succeed("skorupa-vm-credential send correct")
+        machine.wait_for_file(f"{control}/verdict-4-granted")
+        machine.wait_for_file(f"{control}/phase-4-unlocked")
   '';
 }

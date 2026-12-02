@@ -207,8 +207,16 @@ fn run_authd_seat(control: &Path, broker: Command) -> Result<(), Box<dyn Error>>
     compositor.enable_session_lock(config, read_lock_clocks(), private_channel)?;
     let mut marked = None;
     let mut released = false;
+    let mut changes = 0;
+    let mut relocks = 0;
     loop {
         let now = read_lock_clocks();
+        if compositor.session_phase() == Some(Phase::Unlocked)
+            && control.join(format!("lock-{}", relocks + 1)).try_exists()?
+        {
+            relocks += 1;
+            compositor.request_lock(now);
+        }
         // Stand in for the logind bridge: no sleep is pending in this guest.
         if !released && let Some(token) = compositor.sleep_hold_token() {
             released = compositor.end_sleep_hold(now, token);
@@ -221,10 +229,14 @@ fn run_authd_seat(control: &Path, broker: Command) -> Result<(), Box<dyn Error>>
         compositor.dispatch(now.monotonic)?;
         let phase = compositor.session_phase();
         if phase != marked {
-            match phase {
-                Some(Phase::Locked) => fs::write(control.join("phase-locked"), [])?,
-                Some(Phase::Unlocked) => fs::write(control.join("phase-unlocked"), [])?,
-                _ => {}
+            let name = match phase {
+                Some(Phase::Locked) => Some("locked"),
+                Some(Phase::Unlocked) => Some("unlocked"),
+                _ => None,
+            };
+            if let Some(name) = name {
+                changes += 1;
+                fs::write(control.join(format!("phase-{changes}-{name}")), [])?;
             }
             marked = phase;
         }
