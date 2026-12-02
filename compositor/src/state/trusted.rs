@@ -9,6 +9,8 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::shell::xdg::ToplevelSurface;
 
+use crate::session_lock::SessionLock;
+
 use super::{ClientState, State, admission, geometry};
 
 pub(super) struct TrustedUi {
@@ -69,7 +71,23 @@ impl State {
                 .with_pending_state(|state| state.size = Some(size));
             admission::send_configure(&ui.toplevel);
         }
+        if self.trusted_toplevel().is_some() {
+            self.queue_redraw();
+        }
         true
+    }
+
+    /// REQ-TRUST-017: the surface to draw above the cover, only while it holds
+    /// the input of an acknowledged lock. The acknowledged frame stays bare.
+    pub(crate) fn trusted_toplevel(&self) -> Option<ToplevelSurface> {
+        let locked = self
+            .session_lock
+            .as_ref()
+            .is_some_and(SessionLock::lock_ui_has_input);
+        self.trusted_ui
+            .as_ref()
+            .filter(|ui| ui.mapped && locked && !self.session_visible)
+            .map(|ui| ui.toplevel.clone())
     }
 
     /// Frees the slot when the role's toplevel is destroyed.
@@ -79,7 +97,9 @@ impl State {
             .as_ref()
             .is_some_and(|ui| &ui.toplevel == toplevel);
         if held {
+            // REQ-LOCK-014: without its surface only the cover remains.
             self.trusted_ui = None;
+            self.queue_redraw();
         }
         held
     }

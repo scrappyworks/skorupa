@@ -27,9 +27,11 @@ use smithay::desktop::utils::{
 };
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Monotonic, Point, Rectangle};
 use smithay::wayland::compositor::SurfaceAttributes;
 use smithay::wayland::presentation::Refresh;
+use smithay::wayland::shell::xdg::ToplevelSurface;
 
 use crate::drm::{DrmFlip, PreparedState};
 use crate::layout::WindowId;
@@ -61,12 +63,19 @@ pub(crate) fn window_origin(window: &Window, rect: Rectangle<i32, Logical>) -> P
         rect.loc - geometry.loc
     }
 }
+/// What one frame draws: the session's windows or, above the cover alone,
+/// the trusted renderer's toplevel.
+#[derive(Clone, Copy)]
+pub(crate) struct Scene<'a> {
+    pub(crate) windows: &'a [Window],
+    pub(crate) placements: &'a [Placement],
+    pub(crate) trusted: Option<&'a ToplevelSurface>,
+}
 
 pub(crate) fn elements<R: Renderer + ImportAll>(
     renderer: &mut R,
     output: &Output,
-    windows: &[Window],
-    placements: &[Placement],
+    scene: Scene<'_>,
 ) -> Vec<WaylandSurfaceRenderElement<R>>
 where
     R::TextureId: Clone + 'static,
@@ -76,33 +85,55 @@ where
     };
     let viewport = Rectangle::from_size(mode.size);
     let mut elements: Vec<WaylandSurfaceRenderElement<R>> = Vec::new();
+    // REQ-TRUST-001: the trusted surface is the topmost element.
+    let Scene {
+        windows,
+        placements,
+        trusted,
+    } = scene;
+    if let Some(toplevel) = trusted {
+        let surface = toplevel.wl_surface();
+        let origin = Point::from((0, 0)) - crate::state::geometry::effective(surface).loc;
+        push_surface(renderer, surface, origin, &mut elements);
+    }
     for (id, rect) in placements.iter().rev() {
         let Some(window) = windows.iter().find(|window| window.id == *id) else {
             continue;
         };
         let surface = window.toplevel.wl_surface();
         let origin = window_origin(window, *rect);
-        subsurface_tree::visit(surface, origin.to_f64(), &mut |surface, states, bounds| {
-            match WaylandSurfaceRenderElement::from_surface(
-                renderer,
-                surface,
-                states,
-                bounds.loc.to_physical(1.0),
-                1.0,
-                Kind::Unspecified,
-            ) {
-                Ok(Some(element)) => elements.push(element),
-                Ok(None) => {}
-                Err(_) => {
-                    tracing::event!(name: "failed to import a surface", target: "skorupa.ops.surface_import_failed", tracing::Level::WARN, {});
-                }
-            }
-        });
+        push_surface(renderer, surface, origin, &mut elements);
     }
     // DRM can mark every element below an opaque fullscreen buffer as skipped,
     // even one outside the output. Keep the render states tied to this viewport.
     elements.retain(|element| viewport.overlaps(element.geometry(1.0.into())));
     elements
+}
+
+fn push_surface<R: Renderer + ImportAll>(
+    renderer: &mut R,
+    surface: &WlSurface,
+    origin: Point<i32, Logical>,
+    elements: &mut Vec<WaylandSurfaceRenderElement<R>>,
+) where
+    R::TextureId: Clone + 'static,
+{
+    subsurface_tree::visit(surface, origin.to_f64(), &mut |surface, states, bounds| {
+        match WaylandSurfaceRenderElement::from_surface(
+            renderer,
+            surface,
+            states,
+            bounds.loc.to_physical(1.0),
+            1.0,
+            Kind::Unspecified,
+        ) {
+            Ok(Some(element)) => elements.push(element),
+            Ok(None) => {}
+            Err(_) => {
+                tracing::event!(name: "failed to import a surface", target: "skorupa.ops.surface_import_failed", tracing::Level::WARN, {});
+            }
+        }
+    });
 }
 
 #[derive(Debug)]
@@ -468,15 +499,20 @@ impl State {
         self.timers.fence_recheck = None;
         let protected = content == Content::Protected;
         let force_full_redraw = protected && self.needs_cover_frame();
+        let trusted = self.trusted_toplevel();
         if let Backend::Drm(backend) = &mut self.backend {
             if !backend.ready_to_render(content) {
                 return (RenderOutcome::Skipped, false);
             }
             let placements = if protected { &[][..] } else { &self.placements };
+            let scene = Scene {
+                windows: &self.windows,
+                placements,
+                trusted: trusted.as_ref(),
+            };
             let prepared = match backend.prepare(
                 &self.output,
-                &self.windows,
-                placements,
+                scene,
                 content,
                 force_full_redraw,
                 now,
@@ -510,11 +546,16 @@ impl State {
         // A resume in the sample above can require another presentation
         // even when the old and new covers have identical pixels.
         let force_full_redraw = protected && self.needs_cover_frame();
+        let trusted = self.trusted_toplevel();
         let rendered = match &mut self.backend {
             Backend::Headless(backend) => {
                 let placements = if protected { &[][..] } else { &self.placements };
-                let elements =
-                    elements(backend.renderer(), &self.output, &self.windows, placements);
+                let scene = Scene {
+                    windows: &self.windows,
+                    placements,
+                    trusted: trusted.as_ref(),
+                };
+                let elements = elements(backend.renderer(), &self.output, scene);
                 backend
                     .render_scene(&elements, background(content), force_full_redraw)
                     .map(|(damaged, states)| {

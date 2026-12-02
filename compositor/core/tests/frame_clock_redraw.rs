@@ -226,6 +226,39 @@ fn req_perf_003_commit_during_a_flip_redraws_right_after_it() {
     assert_eq!(output.render(ms(20)), ms(20) + HZ_60);
 }
 
+// REQ-TRUST-017: the adapter reads the lock clock after it submits a frame, and
+// the lock can end the prompt there. That request must not be lost.
+#[test]
+fn req_trust_017_a_redraw_queued_while_rendering_follows_the_flip() {
+    let waiting = RedrawState::WaitingForVBlank {
+        redraw_needed: true,
+    };
+    for (outcome, expected) in [
+        (RenderOutcome::Submitted, waiting),
+        (
+            RenderOutcome::NoDamage,
+            RedrawState::WaitingForEstimatedVBlankAndQueued,
+        ),
+        (
+            RenderOutcome::Failed,
+            RedrawState::WaitingForEstimatedVBlankAndQueued,
+        ),
+    ] {
+        let mut output = Harness::new(Some(HZ_60));
+        output.redraw(ms(10));
+        assert_eq!(output.send(Event::QueueRedraw), []);
+        output.rendered(ms(10), outcome);
+        assert_eq!(output.state(), expected, "{outcome:?}");
+    }
+    // The flip of a submitted frame releases the queued redraw.
+    let mut output = Harness::new(Some(HZ_60));
+    output.redraw(ms(10));
+    output.send(Event::QueueRedraw);
+    output.rendered(ms(10), RenderOutcome::Submitted);
+    output.flip(ms(20), Some(ms(20)), 1);
+    assert_eq!(output.state(), RedrawState::Queued);
+}
+
 #[test]
 fn req_perf_003_unfinished_animations_redraw_after_every_flip_and_timer() {
     let mut output = Harness::new(Some(HZ_60));

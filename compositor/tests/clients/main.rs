@@ -2528,3 +2528,52 @@ fn req_trust_016_a_replacement_is_admitted_in_the_batch_that_sees_the_old_eof() 
     fixture.sync(&mut next);
     assert!(next.protocol_error().is_none());
 }
+
+fn enable_lock(fixture: &mut Fixture) -> UnixStream {
+    let (socket, broker) = UnixStream::pair().unwrap();
+    let mut session = [0; protocol::SessionId::MAX_LEN];
+    session[0] = b'1';
+    let config = lock::Config {
+        instance: lock::InstanceId([1; 16]),
+        session: lock::SessionId(session),
+        jump_threshold: Duration::from_secs(1),
+    };
+    let now = lock_clocks(fixture.now);
+    fixture
+        .compositor
+        .enable_session_lock(config, now, socket)
+        .unwrap();
+    broker
+}
+
+#[test]
+fn req_trust_017_trusted_surface_is_drawn_above_the_acknowledged_cover() {
+    let mut fixture = Fixture::new(config());
+    let mut app = fixture.connect();
+    let _window = fixture.map(&mut app, RED);
+    let mut ui = fixture.connect_trusted();
+    let prompt = ui.create_window();
+    fixture.sync(&mut ui);
+    let buffer = ui.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, BLUE);
+    ui.commit(&prompt, Some(&buffer));
+    fixture.sync(&mut ui);
+    assert_eq!(fixture.color(), RED);
+
+    let mut broker = enable_lock(&mut fixture);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.compositor.session_phase(), Some(Phase::Locked));
+    // The acknowledged cover is bare until the prompt holds the input.
+    assert_eq!(fixture.color(), 0xff00_0000);
+
+    let token = fixture.compositor.sleep_hold_token().unwrap();
+    assert!(
+        fixture
+            .compositor
+            .end_sleep_hold(lock_clocks(fixture.now), token)
+    );
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    fixture.sync(&mut ui);
+    assert_eq!(fixture.color(), BLUE);
+    assert_eq!(fixture.pixel(WIDTH - 1, HEIGHT - 1), 0xff00_0000);
+}
