@@ -187,6 +187,7 @@ name = "skorupa-lock"
 version = "0.0.0"
 dependencies = [
  "pam-client2",
+ "proptest",
  "rustix",
  "skorupa-protocol",
  "zeroize",
