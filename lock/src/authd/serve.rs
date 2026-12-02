@@ -2,9 +2,15 @@ use std::io::{self, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
+use rustix::event::{PollFd, PollFlags, poll};
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SocketType, recvmsg, sockopt,
+};
+use rustix::time::{
+    Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, timerfd_create,
+    timerfd_settime,
 };
 use skorupa_protocol::{
     Challenge, DecodeError, MAX_FRAME_LEN, Message, PREFIX_LEN, decode, frame_len,
@@ -20,6 +26,12 @@ pub enum ServeError {
     Protocol,
     /// A challenge came with no descriptor, more than one, or a truncated list.
     Descriptors,
+}
+
+impl From<rustix::io::Errno> for ServeError {
+    fn from(error: rustix::io::Errno) -> Self {
+        Self::Io(error.into())
+    }
 }
 
 impl From<io::Error> for ServeError {
@@ -49,24 +61,38 @@ pub fn adopt(fd: OwnedFd) -> Result<UnixStream, NotAConnection> {
 
 /// The next challenge with the one descriptor sent with it, a connected
 /// `AF_UNIX` stream (REQ-AUTH-018); `None` at a clean end of the connection.
+/// The wait for a frame is idle; once its first bytes arrive the rest is due
+/// within `limit`.
 ///
 /// # Errors
-/// Returns a connection failure, a malformed frame, a message that is
+/// Returns a connection failure, a late or malformed frame, a message that is
 /// not a challenge, or any descriptor count but one, over the whole frame. The
 /// caller must then drop the connection.
 pub fn receive_challenge(
     compositor: &UnixStream,
+    limit: Duration,
 ) -> Result<Option<(Challenge, UnixStream)>, ServeError> {
     let mut bytes = [0; MAX_FRAME_LEN];
     let mut fds = Vec::new();
-    let first = recv(compositor, &mut bytes[..PREFIX_LEN], &mut fds)?;
+    // One byte: an inherited low-water mark must not delay the deadline.
+    let first = recv(compositor, &mut bytes[..1], &mut fds, RecvFlags::empty())?;
     if first == 0 {
         return Ok(None);
     }
-    fill(compositor, &mut bytes[first..PREFIX_LEN], &mut fds)?;
+    // A kernel timer counts from here and wakes every wait below.
+    let timer = timerfd_create(TimerfdClockId::Monotonic, TimerfdFlags::CLOEXEC)?;
+    let value =
+        Timespec::try_from(limit).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let zero = Timespec::default();
+    let start = Itimerspec {
+        it_interval: zero,
+        it_value: value,
+    };
+    timerfd_settime(&timer, TimerfdTimerFlags::empty(), &start)?;
+    fill(compositor, &mut bytes[first..PREFIX_LEN], &mut fds, &timer)?;
     let prefix = [bytes[0], bytes[1], bytes[2], bytes[3]];
     let len = frame_len(prefix).map_err(|_: DecodeError| ServeError::Protocol)?;
-    fill(compositor, &mut bytes[PREFIX_LEN..len], &mut fds)?;
+    fill(compositor, &mut bytes[PREFIX_LEN..len], &mut fds, &timer)?;
     match (decode(&bytes[..len]), fds.pop(), fds.is_empty()) {
         (Ok((Message::Challenge(challenge), _)), Some(fd), true) => {
             let stream = adopt(fd).map_err(|_| ServeError::Descriptors)?;
@@ -77,20 +103,37 @@ pub fn receive_challenge(
     }
 }
 
-/// Reads exactly `buf`, keeping the descriptors it carries.
+/// Reads exactly `buf` before `timer` fires, keeping the descriptors it
+/// carries. An interrupted wait is an error, not another wait.
 fn fill(
     compositor: &UnixStream,
     mut buf: &mut [u8],
     fds: &mut Vec<OwnedFd>,
+    timer: &OwnedFd,
 ) -> Result<(), ServeError> {
     while !buf.is_empty() {
-        let count = recv(compositor, buf, fds)?;
+        let mut events = [
+            PollFd::new(timer, PollFlags::IN),
+            PollFd::new(compositor, PollFlags::IN),
+        ];
+        poll(&mut events, None)?;
+        if !events[0].revents().is_empty() {
+            return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+        }
+        let count = recv(compositor, buf, fds, RecvFlags::DONTWAIT)?;
         if count == 0 {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
         buf = &mut buf[count..];
     }
-    Ok(())
+    // A last read that completes after the deadline is no frame.
+    let mut events = [PollFd::new(timer, PollFlags::IN)];
+    poll(&mut events, Some(&Timespec::default()))?;
+    if events[0].revents().is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::from(io::ErrorKind::TimedOut).into())
+    }
 }
 
 /// One `recvmsg`; a second descriptor or a truncated list is an error.
@@ -98,13 +141,13 @@ fn recv(
     compositor: &UnixStream,
     buf: &mut [u8],
     fds: &mut Vec<OwnedFd>,
+    flags: RecvFlags,
 ) -> Result<usize, ServeError> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let mut slices = [IoSliceMut::new(buf)];
-    let flags = RecvFlags::CMSG_CLOEXEC;
-    let received = recvmsg(compositor, &mut slices, &mut control, flags)
-        .map_err(|error| ServeError::Io(error.into()))?;
+    let flags = flags | RecvFlags::CMSG_CLOEXEC;
+    let received = recvmsg(compositor, &mut slices, &mut control, flags)?;
     for message in control.drain() {
         if let RecvAncillaryMessage::ScmRights(sent) = message {
             fds.extend(sent);

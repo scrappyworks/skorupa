@@ -16,6 +16,8 @@ use skorupa_protocol::{
 
 use super::{ServeError, adopt, receive_challenge};
 
+const LIMIT: Duration = Duration::from_millis(200);
+
 fn challenge(attempt: u32) -> Challenge {
     Challenge {
         compositor_instance: CompositorInstance([7; 16]),
@@ -56,13 +58,13 @@ fn req_auth_018_each_challenge_comes_with_its_own_channel() {
     send(&compositor, challenge(1), &[credential(b"one")]);
     send(&compositor, challenge(2), &[credential(b"two")]);
     for (attempt, expected) in [(1, "one"), (2, "two")] {
-        let (held, mut channel) = receive_challenge(&authd).unwrap().unwrap();
+        let (held, mut channel) = receive_challenge(&authd, LIMIT).unwrap().unwrap();
         let mut text = String::new();
         channel.read_to_string(&mut text).unwrap();
         assert_eq!((held, text.as_str()), (challenge(attempt), expected));
     }
     drop(compositor);
-    assert!(receive_challenge(&authd).unwrap().is_none());
+    assert!(receive_challenge(&authd, LIMIT).unwrap().is_none());
 }
 
 #[test]
@@ -75,7 +77,7 @@ fn req_auth_020_any_other_descriptor_or_channel_is_refused() {
     ] {
         let (compositor, authd) = UnixStream::pair().unwrap();
         send(&compositor, challenge(1), &fds);
-        let result = receive_challenge(&authd);
+        let result = receive_challenge(&authd, LIMIT);
         assert!(
             matches!(result, Err(ServeError::Descriptors)),
             "{}",
@@ -90,7 +92,7 @@ fn req_auth_020_a_descriptor_in_a_later_part_of_the_frame_counts() {
     let mut bytes = [0; MAX_FRAME_LEN];
     let len = Message::Challenge(challenge(1)).encode(&mut bytes).unwrap();
     send_part(&compositor, &bytes[..4], &[credential(b"")]);
-    let reader = thread::spawn(move || receive_challenge(&authd));
+    let reader = thread::spawn(move || receive_challenge(&authd, Duration::from_secs(5)));
     thread::sleep(Duration::from_millis(50));
     send_part(&compositor, &bytes[4..len], &[credential(b"")]);
     assert!(matches!(
@@ -126,4 +128,18 @@ fn req_auth_020_an_unconnected_or_foreign_stream_is_refused() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     assert!(adopt(OwnedFd::from(tcp)).is_err());
+}
+
+#[test]
+fn req_auth_020_a_stalled_frame_ends_by_its_deadline() {
+    let (mut compositor, authd) = UnixStream::pair().unwrap();
+    compositor.write_all(&[9, 0]).unwrap();
+    let (done, result) = std::sync::mpsc::channel();
+    thread::spawn(move || done.send(receive_challenge(&authd, LIMIT).map(|_| ())));
+    // A regression leaves the reader blocked; the test fails instead of hanging.
+    let result = result.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(result, Err(ServeError::Io(_))));
+    let (mut peer, reader) = UnixStream::pair().unwrap();
+    peer.write_all(&[9]).unwrap();
+    assert!(receive_challenge(&reader, Duration::MAX).is_err());
 }
