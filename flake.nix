@@ -230,7 +230,7 @@
         meta.mainProgram = "skorupa-authd-vm-gateway";
       });
       authdSeat = pkgs.writeShellScriptBin "skorupa-authd-seat" ''
-        exec ${authdGateway}/bin/skorupa-authd-vm-gateway ${authd}/bin/skorupa-authd "$@"
+        exec ${authdGateway}/bin/skorupa-authd-vm-gateway /run/skorupa-authd.sock "$@"
       '';
 
       # The bridge, in a debug build like the other VM binaries.
@@ -251,6 +251,7 @@
     in
     {
       nixosModules.pwcheck = ./lock/nixos/pwcheck.nix;
+      nixosModules.authd = ./lock/nixos/authd.nix;
 
       packages.${system} = {
         default = package main;
@@ -283,7 +284,8 @@
         vm-authd-session = import ./tests/vm/authd-session.nix {
           inherit pkgs;
           compositor = vmCompositor;
-          authd = authdSeat;
+          authd = authd;
+          seat = authdSeat;
           worker = pwcheck;
         };
 
