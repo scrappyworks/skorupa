@@ -70,6 +70,9 @@ pub struct Config {
     pub max_buffer_size: (i32, i32),
     /// Maximum wait for a session render fence or for a submitted page flip.
     pub flip_timeout: Duration,
+    /// Compile the fixed `evdev`/`pc105`/`us` keymap and ignore `XKB_DEFAULT_*`.
+    /// Tests set it so that keycodes mean the same keys on every machine.
+    pub pin_keymap: bool,
 }
 
 impl Default for Config {
@@ -79,6 +82,7 @@ impl Default for Config {
             refresh_mhz: 60_000,
             max_buffer_size: (8192, 8192),
             flip_timeout: Duration::from_secs(1),
+            pin_keymap: false,
         }
     }
 }
@@ -227,7 +231,18 @@ impl State {
         let mut seat = seats.new_wl_seat(dh, "seat0");
         // Without a keymap (no XKB data on this system) clients still get a
         // seat, only without a keyboard.
-        if let Err(err) = seat.add_keyboard(XkbConfig::default(), 200, 25) {
+        let xkb = if config.pin_keymap {
+            XkbConfig {
+                rules: "evdev",
+                model: "pc105",
+                layout: "us",
+                variant: "",
+                options: None,
+            }
+        } else {
+            XkbConfig::default()
+        };
+        if let Err(err) = seat.add_keyboard(xkb, 200, 25) {
             operational_warning!("keymap_unavailable", "no keyboard: the default keymap did not compile", %err);
         }
 
@@ -927,7 +942,11 @@ mod tests {
         const XKB_LEFT_SHIFT: u32 = 50;
         const XKB_LEFT_ALT: u32 = 64;
         let display = Display::<State>::new()?;
-        let mut state = State::new(&display.handle(), Config::default())?;
+        let config = Config {
+            pin_keymap: true,
+            ..Config::default()
+        };
+        let mut state = State::new(&display.handle(), config)?;
         let keyboard = state.seat.get_keyboard().ok_or("missing keyboard")?;
         let now = Duration::from_secs(1);
         state.key(XKB_LEFT_SHIFT, true, now);
