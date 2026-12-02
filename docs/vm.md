@@ -82,7 +82,12 @@ must not. This checks authentication dispatch, not `pam_start`; the Rust
 worker test records every backend operation. The guest also checks a missing
 service despite a working `other` stack (the marker must remain absent),
 and nominal PAM success without a password prompt. Auth-only controls run on `pamtester` only.
-`vm-pam-oracle` itself does not supply a worker.
+`vm-pam-oracle` itself does not supply a worker; `vm-pwcheck` runs the same
+cases against the real `skorupa-pwcheck` and its Linux-PAM backend:
+
+```sh
+nix build --no-link .#checks.x86_64-linux.vm-pwcheck --print-build-logs
+```
 
 ## Session lock
 
