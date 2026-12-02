@@ -7,6 +7,7 @@ mod admission;
 mod dispatch;
 mod feedback;
 pub(crate) mod geometry;
+mod idle_inhibit;
 mod subsurface_position;
 pub(crate) mod subsurface_tree;
 
@@ -190,6 +191,7 @@ pub struct State {
     session_visible: bool,
     pub(crate) session_lock: Option<crate::session_lock::SessionLock>,
     pub(crate) idle_lock: Option<crate::idle_lock::IdleLock>,
+    idle_inhibit: idle_inhibit::IdleInhibit,
 
     pub(crate) pacer: FramePacer,
     pub(crate) timers: Timers,
@@ -256,6 +258,7 @@ impl State {
             session_visible: true,
             session_lock: None,
             idle_lock: None,
+            idle_inhibit: idle_inhibit::IdleInhibit::new(dh),
             pacer: FramePacer::new(interval, config.flip_timeout),
             timers: Timers::default(),
             pending_feedback: None,

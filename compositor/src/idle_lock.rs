@@ -64,7 +64,14 @@ impl State {
     }
 
     pub(crate) fn tick_idle(&mut self, now: Duration, sample: &mut impl FnMut() -> Clocks) {
-        if self.idle_step(now, idle::Event::Tick) {
+        if self.idle_lock.is_none() {
+            return;
+        }
+        // REQ-LOCK-006: shown surfaces only. The step is idempotent.
+        let inhibited = self.idle_inhibited();
+        // Either step may find the deadline passed; the first one reports it.
+        let inhibit = self.idle_step(now, idle::Event::Inhibited { inhibited });
+        if self.idle_step(now, idle::Event::Tick) || inhibit {
             self.lock_event_at(sample(), lock::Event::LockRequested);
         }
     }

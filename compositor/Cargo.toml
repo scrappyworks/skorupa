@@ -75,7 +75,7 @@ drm-ffi = "0.9"
 # Smithay.
 rustix = { version = "1.0.7", default-features = false, features = ["fs", "std"] }
 wayland-client = "0.31.14"
-wayland-protocols = { version = "0.32.13", features = ["client"] }
+wayland-protocols = { version = "0.32.13", features = ["client", "unstable"] }
 
 [lints]
 workspace = true

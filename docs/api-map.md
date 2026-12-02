@@ -99,7 +99,7 @@ from [Method](#method) unless a row says otherwise.
 | `wp_presentation` | 2 | Chromium, two GTK4 apps, mpv 2; Gecko ESR, GTK4 terminal, Qt6 QML 1 | `feedback` on nearly every frame (Chromium: 1070 of 1099 commits) | all | T2, T9 |
 | `wp_cursor_shape_manager_v1` | 2 | GTK4, mpv, foot 2; Gecko, Chromium, Qt6 1 | `get_pointer`, `set_shape` | all | T2 |
 | `xdg_activation_v1` | 1 | all toolkits, mpv, foot, shell, wl-clipboard | `get_activation_token`, `set_serial`, `set_surface`, `commit`, `activate` | all, token only from real interaction (conflict) | T2, T3 |
-| `zwp_idle_inhibit_manager_v1` | 1 | Gecko, Chromium, GTK4, mpv | `create_inhibitor` (mpv, Chromium while a video plays) | all | T2 |
+| `zwp_idle_inhibit_manager_v1` | 1 | Gecko, Chromium, GTK4, mpv | `create_inhibitor` (mpv, Chromium while a video plays) | all; counts only while the surface is shown (REQ-LOCK-006) | T2 |
 | `zwp_text_input_manager_v3` | 1 | Gecko, Chromium, Qt6, mpv, foot, two GTK4 apps | `get_text_input`; `set_cursor_rectangle`, `commit` (Chromium, GTK4 terminal). No `enable` seen: no input method was running | all, routed to the trusted input method | T2 |
 | `zwp_primary_selection_device_manager_v1` | 1 | all toolkits, foot, wl-clipboard | `create_source`, `set_selection` (Gecko, Chromium) | all, through focus | T2, T3 |
 | `zxdg_output_manager_v1` | 3 | 17 of 24 clients; foot, grim, slurp, wf-recorder 2; screen recorder 1 | `get_xdg_output` | all (proposed) | T1 |
