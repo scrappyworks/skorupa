@@ -92,17 +92,25 @@ stateDiagram-v2
 - **Idle lock** lives in the compositor.
 - **polkit** prompts are drawn by `lock/ui`. The bridge registers the agent and receives each
   `BeginAuthentication` with its cookie. polkit's helper (`polkit-agent-helper-1`) runs PAM as
-  root and reports to polkitd itself; on a system with systemd it is started per connection by
-  polkit's own socket unit, so the bridge never starts it. The bridge connects to that socket
-  as the user, sends the user and cookie that the helper expects, and at once passes the
-  connected descriptor to the compositor, which passes it to `lock/ui` as that prompt's
-  credential channel. The bridge then neither reads nor writes the stream, so the PAM
-  conversation (prompts, info text, the password) is seen only by `lock/ui` and the helper. A
-  prompt ends with a structured status from `lock/ui` (completed, failed, cancelled), which the
-  bridge turns into the reply to `BeginAuthentication`. The status cannot grant anything: polkitd
-  decides from the helper's own report for the cookie. `authd` stays free of D-Bus and of polkit
-  (REQ-AUTH-010, REQ-AUTH-012). Whether the helper accepts this on a stock NixOS polkit is
-  checked by the VM test of REQ-AUTH-012 before any code relies on it.
+  root and reports to polkitd itself; the bridge never starts it. It is started per connection by
+  polkit's own socket unit, which needs systemd with that unit enabled and a kernel with
+  `SO_PEERPIDFD`. Without them the bridge does not register the agent and polkit prompts fail
+  closed with a structured error; there is no fallback path. The bridge picks the user for the
+  helper from the identities that `BeginAuthentication` offers (the session user if offered,
+  else the first offered user; none means the request is declined), connects to the socket as
+  the desktop user, sends that user and the cookie, and at once passes the connected
+  descriptor to the compositor, which passes it to `lock/ui` as that prompt's credential
+  channel. The bridge then neither reads nor writes the stream, so the PAM conversation
+  (prompts, info text, the password) is seen only by `lock/ui` and the helper. `lock/ui`
+  reads lines of at most 1 KiB, answers at most 512 bytes, allows at most 8 exchanges and 120
+  seconds, and ends the prompt as failed on anything longer or malformed. A prompt ends with
+  a structured status from `lock/ui` (completed, failed, cancelled), which the bridge turns into
+  the reply to `BeginAuthentication`; the status grants nothing, because polkitd decides from the
+  helper's own report for the cookie. `CancelAuthentication(cookie)` makes the bridge tell the
+  compositor to dismiss the prompt of that cookie and close its stream; a late status is
+  ignored. `authd` stays free of D-Bus and of polkit (REQ-AUTH-010, REQ-AUTH-012). Whether the
+  helper accepts this on a stock NixOS polkit is checked by the VM test of REQ-AUTH-012 before
+  any code relies on it.
 
 ## Permissions
 

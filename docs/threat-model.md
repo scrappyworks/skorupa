@@ -22,16 +22,17 @@ Skorupa protects one person's laptop session from applications and agents that a
 
 ## Principals
 
-All principals except `pwcheck`, logind, polkitd and the kernel run as the desktop user.
+All principals except `pwcheck`, polkit's helper, logind, polkitd and the kernel run as the desktop user.
 
 | Principal | Runs as | Holds | Trusted for | Must never |
 | --- | --- | --- | --- | --- |
 | `compositor` | user; DRM master and input devices from logind | window state, grants, lock state, lock epoch, the reserved strip, the retained clipboard copy | all four core properties; routing of every key event, including password keystrokes | store or log secrets (REQ-AUTH-009), parse client content, run commands |
-| `lock/ui` credential instance | user; presentation-only role | the password while it is typed | drawing the lock and password prompts; passing the password to `authd` only | decide or request an unlock (REQ-LOCK-008) |
+| `lock/ui` credential instance | user; presentation-only role | the password while it is typed | drawing the lock and password prompts; passing the unlock password to `authd` only, and a polkit password to the polkit helper only | decide or request an unlock (REQ-LOCK-008) |
 | `lock/ui` consent instance | user; presentation-only role; fresh process per prompt | untrusted strings: window titles, application names | drawing consent prompts and the source chooser | hold a password channel (REQ-TRUST-002) |
 | `lock/authd` | user; no GUI, no network, no D-Bus | the unlock decision for the current epoch | issuing the one-use verdict (REQ-AUTH-001) | accept a decision from anyone but `pwcheck` |
 | `lock/pwcheck` | root without capabilities; socket-activated; one request per process | the password for one PAM call | the PAM result, including the account check (REQ-AUTH-005) | keep state between requests |
 | `lock/bridge` | user | D-Bus connections to logind and polkit | relaying `Lock` and sleep preparation; registering the polkit agent | unlock, or hold a password (REQ-AUTH-011, REQ-AUTH-012) |
+| polkit helper | root; started by polkit's own socket unit, one connection per authentication | the password typed for a polkit prompt, and the PAM conversation | the PAM result for one cookie, reported to polkitd by itself | be reached by anyone but `lock/ui` after the bridge's two opening lines (REQ-AUTH-012) |
 | `shell` | user; layer-shell, window list, workspaces, input method | notification text, window titles, panel state | showing the panel, launcher and notifications; the on-screen keyboard | capture the screen, hold passwords, affect the lock (REQ-SHELL-001, REQ-SHELL-002) |
 | plugin view process | user; separate restricted process | the data its provider sends | drawing one widget | see other widgets' data or notification text (REQ-PLUG-002, REQ-PLUG-003) |
 | data provider | user; sandboxed, no session access | whatever it fetches | producing bounded JSON lines | reach session sockets (REQ-PLUG-004) |
