@@ -632,6 +632,7 @@ impl Devices {
                 match event {
                     InputEvent::Keyboard { event } => {
                         if let Some(pressed) = seat_key_transition(event.state(), event.count()) {
+                            compositor.state.seat_key();
                             compositor.key_at(event.key_code().raw(), pressed, read_lock_clocks());
                         } else {
                             // REQ-LOCK-005: a key the seat folds into another
@@ -639,6 +640,9 @@ impl Devices {
                             compositor.idle_activity();
                         }
                     }
+                    // REQ-LOCK-023: libinput serves a device attached at any
+                    // time through this one source, in every lock phase.
+                    InputEvent::DeviceAdded { .. } => compositor.state.device_added(),
                     InputEvent::DeviceRemoved { .. } => {}
                     // REQ-LOCK-005: pointer, touch and tablet input is activity.
                     _ => compositor.idle_activity(),

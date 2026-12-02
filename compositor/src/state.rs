@@ -205,6 +205,8 @@ pub struct State {
     pub(crate) session_lock: Option<crate::session_lock::SessionLock>,
     pub(crate) idle_lock: Option<crate::idle_lock::IdleLock>,
     idle_inhibit: idle_inhibit::IdleInhibit,
+    pub(crate) input_devices_added: u32,
+    pub(crate) seat_keys: u64,
 
     pub(crate) pacer: FramePacer,
     pub(crate) timers: Timers,
@@ -288,6 +290,8 @@ impl State {
             session_lock: None,
             idle_lock: None,
             idle_inhibit: idle_inhibit::IdleInhibit::new(dh),
+            input_devices_added: 0,
+            seat_keys: 0,
             pacer: FramePacer::new(interval, config.flip_timeout),
             timers: Timers::default(),
             pending_feedback: None,
@@ -303,6 +307,14 @@ impl State {
 
     fn output_size(&self) -> Size<i32, Logical> {
         self.config.output_size.into()
+    }
+
+    pub(crate) fn seat_key(&mut self) {
+        self.seat_keys = self.seat_keys.saturating_add(1);
+    }
+
+    pub(crate) fn device_added(&mut self) {
+        self.input_devices_added = self.input_devices_added.saturating_add(1);
     }
 
     pub(crate) fn session_visible(&self) -> bool {
