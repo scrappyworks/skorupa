@@ -471,7 +471,7 @@ The Quint model names its rules with descriptive ids. This table maps them to th
 | REQ-LOCK-FLIP-FAIL-STAYS-LOCKED | REQ-LOCK-011 | |
 | REQ-LOCK-COVER-WITHOUT-UI | REQ-LOCK-014 | |
 | REQ-LOCK-UI-CANNOT-UNLOCK | REQ-LOCK-008 | |
-| REQ-LOCK-LOGIND-UNLOCK-IGNORED | REQ-LOCK-017 | |
+| REQ-LOCK-LOGIND-UNLOCK-IGNORED | REQ-LOCK-017, REQ-AUTH-011 | The bridge relays the signal as a report that no reducer treats as a verdict. |
 | REQ-LOCK-RESTART-STARTS-LOCKED | REQ-LOCK-013, REQ-AUTH-015, REQ-LOCK-026 | The catalog ends the session and a greeter authenticates; the model folds the greeter into the lock of the new instance, which is the stricter reading. Both start in the sleep hold and show no session frame before the bridge's report. |
 | REQ-LOCK-BOOTTIME-FIRST | REQ-LOCK-025 | |
 | REQ-LOCK-RESUME-RELOCKS | REQ-LOCK-015, REQ-LOCK-016 | The model checks submission, presentation and the first submitted frame (`propB_resume`, `propB_firstSubmit`, `propB_shown`). |
