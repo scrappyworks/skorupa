@@ -205,4 +205,4 @@ impl std::error::Error for PasswordIoError {}
 
 #[cfg(test)]
 #[path = "password_tests.rs"]
-pub(crate) mod tests;
+mod tests;

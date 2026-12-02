@@ -164,10 +164,7 @@
         }
       );
 
-      main = workspace "main" "." // {
-        # pwcheck links the system Linux-PAM.
-        buildInputs = [ pkgs.linux-pam ];
-      };
+      main = workspace "main" ".";
       compositorLibs = with pkgs; [
         libdrm
         libgbm
@@ -204,22 +201,6 @@
         cargoBuildExtraArgs = "--bin skorupa-compositor --example skorupa-vm-client --example skorupa-lock-vm";
       });
 
-      # The standalone worker, in a debug build like the other VM binaries.
-      pwcheck = package (main // {
-        pname = "skorupa-pwcheck";
-        CARGO_PROFILE = "dev";
-        cargoExtraArgs = "--locked --bin skorupa-pwcheck";
-        meta.mainProgram = "skorupa-pwcheck";
-      });
-
-      # The authd stand-in for the lock-to-unlock VM.
-      authdVm = package (main // {
-        pname = "skorupa-authd-vm";
-        CARGO_PROFILE = "dev";
-        cargoExtraArgs = "--locked -p skorupa-lock --example skorupa-authd-vm";
-        meta.mainProgram = "skorupa-authd-vm";
-      });
-
       script =
         name: tools: command:
         pkgs.runCommand "skorupa-${name}" { nativeBuildInputs = tools; } ''
@@ -229,8 +210,6 @@
         '';
     in
     {
-      nixosModules.pwcheck = ./lock/nixos/pwcheck.nix;
-
       packages.${system} = {
         default = package main;
         compositor = package compositor;
@@ -248,28 +227,6 @@
         vm-logind = import ./tests/vm/logind.nix { inherit pkgs; };
 
         vm-pam-oracle = import ./tests/vm/pam-oracle.nix { inherit pkgs; };
-
-        vm-pwcheck = import ./tests/vm/pam-oracle.nix {
-          inherit pkgs;
-          worker = pwcheck;
-        };
-
-        vm-authd-session = import ./tests/vm/authd-session.nix {
-          inherit pkgs;
-          compositor = vmCompositor;
-          authd = authdVm;
-          worker = pwcheck;
-        };
-
-        pwcheck-module = import ./tests/vm/pwcheck-module.nix {
-          inherit pkgs;
-          worker = pwcheck;
-        };
-
-        vm-pwcheck-socket = import ./tests/vm/pwcheck-socket.nix {
-          inherit pkgs;
-          worker = pwcheck;
-        };
 
         vm-session = import ./tests/vm/session.nix {
           inherit pkgs;

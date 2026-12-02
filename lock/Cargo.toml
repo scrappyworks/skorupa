@@ -10,21 +10,10 @@ publish.workspace = true
 
 [dependencies]
 skorupa-protocol = { path = "../protocol" }
-# Safe Linux-PAM client. The fork adds reply wiping, a failure callback,
-# explicit `pam_end` and exact `PAM_USER`; see docs/pam.md.
-pam-client2 = { git = "https://github.com/scrappyworks/rust-pam-client", rev = "f70e1dfd5f4eeeecc4435a3b0037e54a1ef317f9", default-features = false }
 # Safe access to an absolute kernel timer and per-call nonblocking socket I/O.
-rustix = { version = "1.1.6", default-features = false, features = ["event", "net", "process", "std", "time"] }
+rustix = { version = "1.1.6", default-features = false, features = ["event", "net", "std", "time"] }
 # Volatile zeroing without first-party unsafe code or an allocator feature.
 zeroize = { version = "1.9.2", default-features = false }
-
-[dev-dependencies]
-proptest.workspace = true
-
-# VM stand-in for authd; crane needs the target declared for its dependency build.
-[[example]]
-name = "skorupa-authd-vm"
-path = "examples/skorupa-authd-vm.rs"
 
 [lints]
 workspace = true
