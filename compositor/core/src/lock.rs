@@ -313,6 +313,11 @@ pub enum Effect {
     ScheduleFrame,
     /// End every grant and consent prompt.
     RevokeAllGrants,
+    /// REQ-LOCK-020: clear the retained clipboard copy and the primary
+    /// selection, so that neither outlives the session that made it. Whatever
+    /// else the compositor serves as a selection, such as a data-control
+    /// source, belongs to the same clear.
+    ClearSelections,
     /// The lock of this epoch is in force: tell logind and the shell.
     LockAcknowledged {
         /// The lock that is now acknowledged.
@@ -513,6 +518,7 @@ impl State {
         effects.extend([
             Effect::RouteInput(InputMode::Nobody),
             Effect::RevokeAllGrants,
+            Effect::ClearSelections,
             Effect::ShowFallback,
             Effect::ScheduleFrame,
         ]);
@@ -556,6 +562,7 @@ impl State {
         } else {
             self.phase = Phase::Locking;
             self.sync_ui(effects);
+            // Already locked: no client had input since the selections were cleared.
             effects.extend([Effect::RevokeAllGrants, Effect::ScheduleFrame]);
         }
     }
