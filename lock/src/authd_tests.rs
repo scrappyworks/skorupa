@@ -180,13 +180,18 @@ fn req_auth_003_connect_returns_by_the_deadline_on_a_full_backlog() {
     listen(&listener, 0).unwrap();
     let deadline = || Instant::now() + Duration::from_millis(50);
     let first = super::connect_pwcheck(&path, deadline());
-    let started = Instant::now();
-    let second = super::connect_pwcheck(&path, deadline());
-    let elapsed = started.elapsed();
+    // Without the bound the second connect never returns; the watchdog
+    // turns that into a failure instead of a hang.
+    let (done, waited) = std::sync::mpsc::channel();
+    let target = path.clone();
+    thread::spawn(move || {
+        let _ = done.send(super::connect_pwcheck(&target, deadline()).map(drop));
+    });
+    let second = waited.recv_timeout(Duration::from_millis(300));
     let late = super::connect_pwcheck(&path, Instant::now());
     std::fs::remove_file(&path).unwrap();
     assert!(first.is_ok());
-    assert!(second.is_err());
-    assert!(elapsed < Duration::from_millis(300), "{elapsed:?}");
+    let second = second.expect("connect outlived its deadline");
+    assert_eq!(second.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     assert_eq!(late.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
 }

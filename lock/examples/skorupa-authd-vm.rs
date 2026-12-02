@@ -35,12 +35,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (Message::Challenge(challenge), _) = decode(&bytes[..len])? else {
             return Err("unexpected message from the compositor".into());
         };
-        fs::write(control.join(format!("challenge-{}", number + 1)), [])?;
-        let (credential, _) = credentials.accept()?;
-        if !challenges.admit(challenge, credential) {
+        if !challenges.would_admit(&challenge) {
             continue;
         }
         number += 1;
+        fs::write(control.join(format!("challenge-{number}")), [])?;
+        let (credential, _) = credentials.accept()?;
+        if !challenges.admit(challenge, credential) {
+            return Err("an admissible challenge was refused".into());
+        }
         let deadline = Instant::now() + ATTEMPT_LIMIT;
         let Some(verdict) = judge(
             &mut challenges,

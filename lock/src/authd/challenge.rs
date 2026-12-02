@@ -20,16 +20,23 @@ impl Challenges {
     /// closes, the previous one. A refused challenge changes nothing and its
     /// channel is closed unread.
     pub fn admit(&mut self, next: Challenge, credential: UnixStream) -> bool {
-        let later = self.current.is_none_or(|held| {
-            held.compositor_instance == next.compositor_instance
-                && held.session == next.session
-                && (held.epoch, held.attempt) < (next.epoch, next.attempt)
-        });
+        let later = self.would_admit(&next);
         if later {
             self.current = Some(next);
             self.credential = Some(credential);
         }
         later
+    }
+
+    /// Whether [`Self::admit`] would hold `next`, so a caller can refuse a
+    /// stale challenge before it asks for a credential channel.
+    #[must_use]
+    pub fn would_admit(&self, next: &Challenge) -> bool {
+        self.current.is_none_or(|held| {
+            held.compositor_instance == next.compositor_instance
+                && held.session == next.session
+                && (held.epoch, held.attempt) < (next.epoch, next.attempt)
+        })
     }
 
     /// Claims the one `pwcheck` run for the held challenge: the binding its
