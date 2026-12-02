@@ -90,8 +90,13 @@ stateDiagram-v2
   loop, first frame after resume, a `CLOCK_BOOTTIME` jump. A compositor crash returns to the
   greeter, which asks for the password.
 - **Idle lock** lives in the compositor.
-- **polkit** prompts are drawn by `lock/ui`; the bridge runs the agent and polkit's own helper
-  checks the password.
+- **polkit** prompts are drawn by `lock/ui`. The bridge registers the agent and, for each cookie,
+  starts polkit's own helper (`polkit-agent-helper-1`), which runs PAM as root and reports to
+  polkitd itself. The bridge creates the helper's input pipe and sends the write end to the
+  compositor, which passes it to `lock/ui` as that prompt's credential channel, so the password
+  goes from `lock/ui` to the helper and never through the bridge, the compositor or `authd`. The
+  bridge reads only the helper's status lines and relays them as bounded, non-secret messages.
+  `authd` stays free of D-Bus and of polkit (REQ-AUTH-010, REQ-AUTH-012).
 
 ## Permissions
 
@@ -201,7 +206,7 @@ fixed timer.
 ## Dependencies
 
 - Smithay pinned without patches. Optional `reis` is proposed upstream.
-- No tokio. zbus with `async-io` only in the shell and the lock bridge.
+- No tokio. zbus (default features off, `async-io`) only in the shell and `lock/bridge`, which is its own crate so that no D-Bus code is linked into `authd`, `pwcheck` or `lock/ui` (REQ-DEP-011).
 - `serde` and `toml` only in the shell and the compositor; other parts parse their own small formats.
 - `png` instead of `image`, no `resvg`.
 - `cargo deny` blocks known vulnerabilities and warns on unmaintained crates.
