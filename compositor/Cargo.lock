@@ -640,6 +640,7 @@ name = "skorupa-compositor"
 version = "0.0.0"
 dependencies = [
  "drm-ffi",
+ "log",
  "rustix 1.1.6",
  "skorupa-compositor-core",
  "skorupa-protocol",

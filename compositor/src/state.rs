@@ -1053,7 +1053,7 @@ mod tests {
     #[test]
     fn req_auth_009_key_events_leave_no_trace_or_buffer() -> Result<(), Box<dyn Error>> {
         // "canary" on the pinned `us` keymap.
-        const CANARY: [u32; 6] = [54, 38, 49, 38, 27, 29];
+        const CANARY: [u32; 6] = [54, 38, 57, 38, 27, 29];
         let display = Display::<State>::new()?;
         let config = Config {
             pin_keymap: true,
@@ -1073,10 +1073,9 @@ mod tests {
             state.set_session_visible(true, now);
             assert!(keyboard.pressed_keys().is_empty());
             assert!(state.shortcut_keys.iter().all(Option::is_none));
+            // One press and release per character, as typed.
             for code in CANARY {
                 state.key(code, true, now);
-            }
-            for code in CANARY {
                 state.key(code, false, now);
             }
         });
