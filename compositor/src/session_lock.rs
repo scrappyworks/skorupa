@@ -34,7 +34,7 @@ pub fn read_lock_clocks() -> Clocks {
 
 pub(crate) struct SessionLock {
     reducer: lock::State,
-    now: Clocks,
+    pub(crate) now: Clocks,
     authd: Option<Authd>,
     // Installed only after both the identifier and the private socket validate.
     session: Option<SessionId>,
@@ -184,6 +184,7 @@ impl State {
         if let Some(session) = &mut self.session_lock {
             let effects = session.step(event);
             self.apply_lock_effects(effects);
+            self.idle_lock_changed();
         }
     }
 

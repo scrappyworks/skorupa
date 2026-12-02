@@ -12,6 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use client::{Client, Key, Presented, Window};
+use skorupa_compositor::core::idle::Timeout;
 use skorupa_compositor::core::lock::{self, Clocks, Phase};
 use skorupa_compositor::protocol::{self, Challenge, LockEpoch, Message, Outcome};
 use skorupa_compositor::{Compositor, Config};
@@ -2100,6 +2101,48 @@ fn req_auth_001_only_a_current_private_verdict_restores_the_session() {
     fixture.advance_to(fixture.now + HZ_60);
     assert_eq!(fixture.compositor.session_phase(), Some(Phase::Unlocked));
     assert_eq!(fixture.color(), BLUE);
+}
+
+/// REQ-LOCK-005: no shell and no client takes part. The compositor's own
+/// timer locks an unlocked session after the idle time and input postpones it.
+#[test]
+fn req_lock_005_idle_time_locks_the_session_without_a_shell() {
+    let mut fixture = Fixture::new(config());
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let lock_config = lock::Config {
+        instance: lock::InstanceId([7; 16]),
+        session: lock::SessionId([b'i'; protocol::SessionId::MAX_LEN]),
+        jump_threshold: Duration::from_secs(1),
+    };
+    let timeout = Timeout::new(Duration::from_secs(60)).unwrap();
+    let compositor = &mut fixture.compositor;
+    let now = lock_clocks(fixture.now);
+    assert!(compositor.enable_idle_lock(timeout, now).is_err());
+    compositor
+        .enable_session_lock(lock_config, now, socket)
+        .unwrap();
+    compositor.enable_idle_lock(timeout, now).unwrap();
+    fixture.advance_to(fixture.now + HZ_60);
+    let token = fixture.compositor.sleep_hold_token().unwrap();
+    assert!(
+        fixture
+            .compositor
+            .end_sleep_hold(lock_clocks(fixture.now), token)
+    );
+    let challenge = open_attempt(&mut fixture, &mut peer);
+    send_verdict(&mut peer, challenge);
+    fixture.advance_to(fixture.now + HZ_60);
+    assert_eq!(fixture.compositor.session_phase(), Some(Phase::Unlocked));
+
+    let unlocked_at = fixture.now;
+    fixture.advance_to(unlocked_at + Duration::from_secs(59));
+    assert_eq!(fixture.compositor.session_phase(), Some(Phase::Unlocked));
+    let pressed_at = fixture.now;
+    fixture.compositor.key_at(38, true, lock_clocks(pressed_at));
+    fixture.advance_to(unlocked_at + Duration::from_secs(61));
+    assert_eq!(fixture.compositor.session_phase(), Some(Phase::Unlocked));
+    fixture.advance_to(pressed_at + Duration::from_secs(61));
+    assert_ne!(fixture.compositor.session_phase(), Some(Phase::Unlocked));
 }
 
 #[test]

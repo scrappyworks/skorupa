@@ -6,6 +6,7 @@ mod operational;
 mod drm;
 mod frame;
 pub mod headless;
+mod idle_lock;
 pub mod layout;
 mod session_lock;
 mod state;
@@ -28,6 +29,7 @@ use crate::session_lock::SessionLock;
 pub use crate::session_lock::read_lock_clocks;
 pub use crate::state::Config;
 use crate::state::{Backend, State};
+use skorupa_compositor_core::idle;
 use skorupa_compositor_core::lock::{self, Clocks};
 
 pub struct Compositor {
@@ -99,6 +101,15 @@ impl Compositor {
     #[must_use]
     pub fn session_phase(&self) -> Option<lock::Phase> {
         self.state.session_lock.as_ref().map(SessionLock::phase)
+    }
+
+    /// Locks the session after `timeout` without input (REQ-LOCK-005). The
+    /// timer runs in the compositor and only while the session is unlocked.
+    ///
+    /// # Errors
+    /// `NotFound` without an installed session lock, `AlreadyExists` for a second call.
+    pub fn enable_idle_lock(&mut self, timeout: idle::Timeout, now: Clocks) -> io::Result<()> {
+        self.state.enable_idle_lock(timeout, now)
     }
 
     /// Requests a lock from a trusted input or service adapter.
@@ -296,6 +307,7 @@ impl Compositor {
                     .as_ref()
                     .and_then(SessionLock::deadline),
             )
+            .chain(self.state.idle_deadline())
             .min()
     }
 

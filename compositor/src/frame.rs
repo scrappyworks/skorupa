@@ -309,6 +309,7 @@ impl State {
     /// The timers that are due, then the event-loop tail. At most one frame
     /// is rendered per call.
     pub(crate) fn tick(&mut self, now: Duration, sample: &mut impl FnMut() -> Clocks) {
+        self.tick_idle(now, sample);
         self.blank_uncovered_output(now);
         // Each kind at most once: a timer armed while these run is due
         // later than `now`, and if not, the next call takes it.

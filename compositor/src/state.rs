@@ -189,6 +189,7 @@ pub struct State {
     shortcut_keys: [Option<u32>; MAX_SHORTCUT_KEYS],
     session_visible: bool,
     pub(crate) session_lock: Option<crate::session_lock::SessionLock>,
+    pub(crate) idle_lock: Option<crate::idle_lock::IdleLock>,
 
     pub(crate) pacer: FramePacer,
     pub(crate) timers: Timers,
@@ -254,6 +255,7 @@ impl State {
             shortcut_keys: [None; MAX_SHORTCUT_KEYS],
             session_visible: true,
             session_lock: None,
+            idle_lock: None,
             pacer: FramePacer::new(interval, config.flip_timeout),
             timers: Timers::default(),
             pending_feedback: None,
@@ -423,6 +425,7 @@ impl State {
             return;
         }
         self.wake_drm(time);
+        self.idle_activity(time);
         if !self.session_visible {
             return;
         }
