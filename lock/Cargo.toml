@@ -21,5 +21,10 @@ zeroize = { version = "1.9.2", default-features = false }
 [dev-dependencies]
 proptest.workspace = true
 
+# VM stand-in for authd; crane needs the target declared for its dependency build.
+[[example]]
+name = "skorupa-authd-vm"
+path = "examples/skorupa-authd-vm.rs"
+
 [lints]
 workspace = true

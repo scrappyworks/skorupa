@@ -104,6 +104,20 @@ frame 2, and a correct retry after a denial 0 again; another user cannot
 connect. The test reads the unit's `User`, capability sets and
 `NoNewPrivileges`; it does not inspect the short-lived worker process.
 
+## Lock to unlock through PAM
+
+```sh
+nix build --no-link .#checks.x86_64-linux.vm-authd-session --print-build-logs
+```
+
+The DRM compositor locks at start and sends challenges to
+`skorupa-authd-vm`, which runs the real `Challenges`, `judge` and
+`ask_pwcheck` against the installed `skorupa-pwcheck` socket and the
+default NixOS `skorupa-lock` stack. Until `lock/ui` exists, a guest helper
+writes the frame to a per-attempt connection on `credential.sock`. A wrong
+password yields a denied verdict and the session stays locked; the correct
+password on the next attempt yields a granted verdict and `Unlocked`.
+
 ## Session lock
 
 The lock guest uses the DRM compositor with a scripted broker attached through

@@ -212,6 +212,14 @@
         meta.mainProgram = "skorupa-pwcheck";
       });
 
+      # The authd stand-in for the lock-to-unlock VM.
+      authdVm = package (main // {
+        pname = "skorupa-authd-vm";
+        CARGO_PROFILE = "dev";
+        cargoExtraArgs = "--locked -p skorupa-lock --example skorupa-authd-vm";
+        meta.mainProgram = "skorupa-authd-vm";
+      });
+
       script =
         name: tools: command:
         pkgs.runCommand "skorupa-${name}" { nativeBuildInputs = tools; } ''
@@ -243,6 +251,13 @@
 
         vm-pwcheck = import ./tests/vm/pam-oracle.nix {
           inherit pkgs;
+          worker = pwcheck;
+        };
+
+        vm-authd-session = import ./tests/vm/authd-session.nix {
+          inherit pkgs;
+          compositor = vmCompositor;
+          authd = authdVm;
           worker = pwcheck;
         };
 
