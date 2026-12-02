@@ -17,8 +17,8 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use skorupa_compositor_core::lock::{
-    ATTEMPT_TIMEOUT, Binding, Clocks, Config, Content, Effect, Event, Input, InputMode, InstanceId,
-    Outcome, Phase, SessionId, State, UI_BACKOFF_BASE, UI_BACKOFF_MAX, step,
+    ATTEMPT_TIMEOUT, Binding, Clocks, Config, Content, Effect, Event, HoldToken, Input, InputMode,
+    InstanceId, Outcome, Phase, SessionId, State, UI_BACKOFF_BASE, UI_BACKOFF_MAX, step,
 };
 
 const CONFIG: Config = Config {
@@ -243,8 +243,9 @@ fn req_lock_004_every_source_locks_and_nothing_cancels() {
     ];
     for source in sources {
         let mut rig = Rig::unlocked();
-        rig.send(source);
+        let effects = rig.send(source);
         assert_eq!(rig.state.phase(), Phase::Locking, "{source:?}");
+        assert!(effects.contains(&Effect::ScheduleFrame), "{source:?}");
         let cancels = [
             Event::LogindUnlock,
             Event::LockRequested,
@@ -262,6 +263,106 @@ fn req_lock_004_every_source_locks_and_nothing_cancels() {
                 "{source:?} then {event:?}"
             );
         }
+        // Each source ends in an acknowledged lock.
+        assert!(acknowledged(&rig.present(Content::Protected)), "{source:?}");
+        assert_eq!(rig.state.phase(), Phase::Locked, "{source:?}");
+    }
+}
+
+/// One step that is no verdict: an event, a bridge report with the current
+/// or a stale hold token, or a sleep that only the boot-time clock sees.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Plain(Event),
+    Report,
+    StaleReport,
+    Sleep,
+    /// A UI event that names the current `lock/ui` process.
+    CurrentUi(u8),
+}
+
+fn non_verdict_step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        12 => non_verdict_event().prop_map(Step::Plain),
+        1 => Just(Step::Report),
+        1 => Just(Step::StaleReport),
+        1 => Just(Step::Sleep),
+        3 => (0..3u8).prop_map(Step::CurrentUi),
+    ]
+}
+
+/// Every event except a verdict and the bridge report.
+fn non_verdict_event() -> impl Strategy<Value = Event> {
+    prop_oneof![
+        Just(Event::Tick),
+        Just(Event::LockRequested),
+        (0..3u64).prop_map(|nonce| Event::PrepareForSleep { nonce }),
+        Just(Event::BridgeConnected),
+        Just(Event::InhibitorTimedOut),
+        Just(Event::LogindUnlock),
+        Just(Event::RenderFailed),
+        Just(Event::FlipFailed),
+        Just(Event::OutputUnavailable),
+        Just(Event::OutputOff),
+        Just(Event::OutputOn),
+        Just(Event::AuthdDisconnected),
+        Just(Event::FrameSubmitted(Content::Protected)),
+        Just(Event::FramePresented(Content::Protected)),
+        Just(Event::FrameSubmitted(Content::Session)),
+        Just(Event::FramePresented(Content::Session)),
+        (0..4u32).prop_map(|ui| Event::UiConnected { ui }),
+        (0..4u32).prop_map(|ui| Event::UiExited { ui }),
+        (0..4u32).prop_map(|ui| Event::AttemptOpened { ui }),
+    ]
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    /// REQ-LOCK-004: whichever source locked the session, no event but a
+    /// verdict leaves `Locking` or `Locked`.
+    #[test]
+    fn req_lock_004_no_event_but_a_verdict_leaves_the_lock(
+        source in 0..3usize,
+        events in vec((non_verdict_step(), 0..40_000u64), 0..80),
+    ) {
+        let mut rig = Rig::unlocked();
+        rig.send([
+            Event::LockRequested,
+            Event::PrepareForSleep { nonce: 1 },
+            Event::InhibitorTimedOut,
+        ][source]);
+        prop_assert_eq!(rig.state.phase(), Phase::Locking);
+        for (event, wait_ms) in events {
+            let wait = Duration::from_millis(wait_ms);
+            rig.now.monotonic += wait;
+            rig.now.boottime += wait;
+            let event = match event {
+                Step::Plain(event) => event,
+                Step::Report => rig.bridge_report_event(),
+                Step::StaleReport => Event::SleepOver {
+                    token: HoldToken {
+                        instance: CONFIG.instance,
+                        generation: 99,
+                    },
+                },
+                Step::Sleep => {
+                    rig.sleep();
+                    Event::Tick
+                }
+                Step::CurrentUi(0) => Event::UiConnected { ui: rig.ui },
+                Step::CurrentUi(1) => Event::AttemptOpened { ui: rig.ui },
+                Step::CurrentUi(_) => Event::UiExited { ui: rig.ui },
+            };
+            rig.send(event);
+            prop_assert_ne!(rig.state.phase(), Phase::Unlocked, "{:?}", event);
+        }
+        // Whatever happened, a lock frame that is submitted and flipped now
+        // acknowledges the lock.
+        rig.send(Event::OutputOn);
+        rig.send(Event::FlipFailed);
+        rig.present(Content::Protected);
+        prop_assert_eq!(rig.state.phase(), Phase::Locked);
     }
 }
 
