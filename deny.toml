@@ -79,4 +79,5 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # Smithay has no usable crates.io release; the compositor pins a git revision.
-allow-git = ["https://github.com/Smithay/smithay"]
+# The Linux-PAM client is a pinned fork with secret-handling fixes (docs/pam.md).
+allow-git = ["https://github.com/Smithay/smithay", "https://github.com/scrappyworks/rust-pam-client"]

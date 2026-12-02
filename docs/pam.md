@@ -1,0 +1,41 @@
+# Linux-PAM adapter
+
+`lock/src/pam/native.rs` maps the transaction policy in `lock/src/pam/` onto
+[`scrappyworks/rust-pam-client`](https://github.com/scrappyworks/rust-pam-client),
+a fork of `pam-client2` 0.5.6 pinned by revision in `lock/Cargo.toml`. The
+fork holds all FFI; Skorupa adds no `unsafe`.
+
+## Why a fork
+
+`pam-client2` 0.5.6 (upstream `804ced7`) is a maintained fork of `pam-client`,
+whose `ConversationHandler` the COSMIC locker uses for the same
+`pam_authenticate` then `pam_acct_mgmt` sequence. Swaylock calls only
+`pam_authenticate`; niri leaves authentication to its lock client. As released,
+0.5.6 fails #117-#119:
+
+| Gap in 0.5.6 | Fork commit |
+| --- | --- |
+| Replies freed without wiping when a later message in the batch fails; the handler's `CString` dropped unwiped; a failed `strdup` sent as an empty reply | `b65d2f0` |
+| Errors inside `pam_converse` that the handler never sees (unsupported style, allocation) | `3bd8444` (`conversation_failed`) |
+| `pam_end` status only discarded in `Drop` | `cb88b6a` (`Context::end`) |
+| `PAM_USER` only through lossy UTF-8 | `5fc6c00` (`Context::user_bytes`) |
+| `bitflags/serde` always on, against REQ-DEP-004 | `3f25a26` |
+
+## Ownership under `pam_conv(3)`
+
+The handler copies the password once into an exactly sized `CString`. The fork
+duplicates it into `malloc` memory and wipes the `CString`. If the batch fails,
+the fork wipes and frees every reply before returning; only on `PAM_SUCCESS`
+does the calling module own the replies. Wiping them is then the module's job:
+Linux-PAM 1.7 `pam_get_authtok` wipes the reply and `pam_end` wipes the stored
+token. Nothing here holds for other modules or a killed process.
+
+## Service and user
+
+The service name must be `[a-z0-9-]{1,64}`, not `other`, and present in
+`/etc/pam.d` or `/usr/lib/pam.d`, so a missing stack cannot fall back to
+`other`. The user must be valid UTF-8, which keeps the `PAM_USER` comparison
+exact. Authentication and account checks pass `PAM_SILENT` and
+`PAM_DISALLOW_NULL_AUTHTOK`. Policy codes (`AUTH_ERR`, `PERM_DENIED`,
+`USER_UNKNOWN`, `MAXTRIES`, `ACCT_EXPIRED`, `NEW_AUTHTOK_REQD`,
+`AUTHTOK_EXPIRED`) are denials; every other code is `Unavailable`.
