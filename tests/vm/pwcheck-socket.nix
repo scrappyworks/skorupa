@@ -1,4 +1,4 @@
-# The installed pwcheck socket and unit (REQ-AUTH-006) in a NixOS guest.
+# The installed pwcheck socket and unit (REQ-AUTH-006, REQ-AUTH-021) in a NixOS guest.
 { pkgs, worker }:
 pkgs.testers.runNixOSTest {
   name = "skorupa-pwcheck-socket";
@@ -7,10 +7,13 @@ pkgs.testers.runNixOSTest {
     imports = [ ../../lock/nixos/pwcheck.nix ];
     users.users.probe = { isNormalUser = true; uid = 1000; };
     users.users.other = { isNormalUser = true; uid = 1001; };
+    users.users.broker = { isSystemUser = true; uid = 1002; group = "broker"; };
+    users.groups.broker = { };
     services.skorupa-pwcheck = {
       enable = true;
       package = worker;
       user = "probe";
+      client = "broker";
     };
   };
 
