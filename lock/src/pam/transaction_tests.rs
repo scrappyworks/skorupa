@@ -54,10 +54,11 @@ impl Backend for Script {
         service: &OsStr,
         user: &OsStr,
         conversation: &'a Conversation,
-        _password: Password<'a>,
+        password: Password<'a>,
     ) -> Result<Self::Started<'a>, OperationError> {
         assert_eq!(service, OsStr::new("fixture-service"));
         assert_eq!(user, OsStr::new(USER));
+        assert!(password.as_bytes() == [0xff]);
         self.record(Call::Start)?;
         Ok(Scripted {
             script: self,
@@ -394,4 +395,138 @@ fn req_auth_003_denial_with_an_undelivered_reply_is_a_conversation_failure() {
         *script.calls.borrow(),
         [Call::Start, Call::Authenticate, Call::End]
     );
+}
+
+fn worker_request(
+    script: &mut Script,
+    bytes: &[u8],
+    eof: bool,
+    deadline: std::time::Instant,
+) -> crate::pam::WorkerOutcome {
+    use std::io::Write;
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+
+    let (mut sender, receiver) = UnixStream::pair().unwrap();
+    sender.write_all(bytes).unwrap();
+    if eof {
+        sender.shutdown(Shutdown::Write).unwrap();
+    }
+    let run = || {
+        crate::pam::check_request(
+            receiver,
+            deadline,
+            script,
+            OsStr::new("fixture-service"),
+            OsStr::new(USER),
+        )
+    };
+    if eof {
+        run()
+    } else {
+        crate::password::tests::with_open_write_end(sender, run)
+    }
+}
+
+const REQUEST: &[u8] = b"\x03\0\0\0\x01\x03\xff";
+
+#[test]
+fn req_auth_006_worker_calls_pam_only_after_one_complete_request() {
+    use crate::pam::WorkerOutcome;
+    use std::time::{Duration, Instant};
+
+    for bytes in [
+        &REQUEST[..REQUEST.len() - 1],
+        b"\x03\0\0\0\x01\x03\0",
+        b"\x03\0\0\0\x01\x03\xff\x03\0\0\0\x01\x03\xff",
+    ] {
+        let mut script = Script::default();
+        assert_eq!(
+            worker_request(
+                &mut script,
+                bytes,
+                true,
+                Instant::now() + Duration::from_secs(2)
+            ),
+            WorkerOutcome::Unavailable
+        );
+        assert!(script.calls.borrow().is_empty());
+    }
+    let mut script = Script::default();
+    assert_eq!(
+        worker_request(
+            &mut script,
+            REQUEST,
+            false,
+            Instant::now() + Duration::from_millis(20),
+        ),
+        WorkerOutcome::Unavailable
+    );
+    assert!(script.calls.borrow().is_empty());
+    assert_eq!(
+        worker_request(
+            &mut script,
+            REQUEST,
+            true,
+            Instant::now() + Duration::from_secs(2)
+        ),
+        WorkerOutcome::Accepted
+    );
+    assert_eq!(*script.calls.borrow(), COMPLETE);
+}
+
+#[test]
+fn req_auth_003_worker_only_reports_policy_denial_after_checked_cleanup() {
+    use crate::pam::WorkerOutcome;
+    use std::time::{Duration, Instant};
+
+    for (script, expected) in [
+        (
+            Script {
+                fault: Some(Call::Authenticate),
+                ..Script::default()
+            },
+            WorkerOutcome::Denied,
+        ),
+        (
+            Script {
+                fault: Some(Call::Account),
+                ..Script::default()
+            },
+            WorkerOutcome::Denied,
+        ),
+        (
+            Script {
+                fault: Some(Call::Account),
+                end_fails: true,
+                ..Script::default()
+            },
+            WorkerOutcome::Unavailable,
+        ),
+        (
+            Script {
+                bad_callback: Some(Call::End),
+                ..Script::default()
+            },
+            WorkerOutcome::Unavailable,
+        ),
+        (
+            Script {
+                account_user: Identity::Mangled,
+                ..Script::default()
+            },
+            WorkerOutcome::Unavailable,
+        ),
+    ] {
+        let mut script = script;
+        assert_eq!(
+            worker_request(
+                &mut script,
+                REQUEST,
+                true,
+                Instant::now() + Duration::from_secs(2)
+            ),
+            expected
+        );
+    }
 }
