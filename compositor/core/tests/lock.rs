@@ -48,10 +48,14 @@ struct Rig {
 impl Rig {
     /// A new instance: `Locking`, and held until the bridge reports.
     fn start() -> Self {
-        let state = State::start(CONFIG, BOOT).0;
+        Self::start_at(BOOT)
+    }
+
+    fn start_at(boot: Clocks) -> Self {
+        let state = State::start(CONFIG, boot).0;
         Self {
             state,
-            now: BOOT,
+            now: boot,
             ui: 0,
         }
     }
@@ -551,6 +555,24 @@ fn req_auth_001_matching_verdict_unlocks_exactly_once() {
     rig.open_attempt();
     assert_eq!(rig.verdict(binding, Outcome::Granted), []);
     assert_eq!(rig.state.phase(), Phase::Locked);
+}
+
+/// REQ-AUTH-014: time is data. The same events at a clock origin years apart
+/// give the same effects, so the decision does not read the wall clock.
+#[test]
+fn req_auth_014_the_decision_does_not_depend_on_the_clock_origin() {
+    fn run(origin: Duration) -> (Vec<Vec<Effect>>, Phase) {
+        let mut rig = Rig::start_at(Clocks::exact(origin, origin));
+        let mut trace = vec![rig.present(Content::Protected), rig.bridge_report()];
+        let binding = rig.open_attempt();
+        trace.push(rig.verdict(binding, Outcome::Granted));
+        (trace, rig.state.phase())
+    }
+    let (early, phase) = run(Duration::from_secs(100));
+    assert_eq!(phase, Phase::Unlocked);
+    for origin in [Duration::ZERO, Duration::from_secs(4_000_000_000)] {
+        assert_eq!(run(origin), (early.clone(), phase), "{origin:?}");
+    }
 }
 
 /// REQ-AUTH-001: instance and session are separate fields here although the

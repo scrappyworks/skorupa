@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 
 use pam_client2::{ConversationHandler, ErrorCode};
 use skorupa_protocol::password::Password;
@@ -132,6 +132,51 @@ fn req_auth_005_an_other_stack_in_the_directory_refuses_every_service() {
     assert!(present);
     assert!(!missing);
     assert!(!shadowed);
+}
+
+#[test]
+fn req_auth_014_prompt_and_message_text_never_changes_the_outcome() {
+    // Text is localized and module-defined: empty, English, Polish, very long.
+    let long = std::ffi::CString::new("p".repeat(4096)).unwrap();
+    let texts = [c"", c"Password: ", c"Has\xc5\x82o: ", long.as_c_str()];
+    let outcomes: Vec<_> = texts
+        .iter()
+        .map(|text| {
+            let policy = Conversation::default();
+            let mut handler = handler(&policy);
+            let authentication = policy.begin_authentication().unwrap();
+            handler.text_info(text);
+            handler.error_msg(text);
+            let hidden = handler.prompt_echo_off(text).map(CString::into_bytes);
+            let accepted = authentication.complete() && policy.permits_acceptance();
+            // A visible prompt is refused and latches failure whatever it says.
+            let other = Conversation::default();
+            let refused = self::handler(&other).prompt_echo_on(text);
+            (hidden, accepted, refused, other.failed())
+        })
+        .collect();
+    assert_eq!(
+        outcomes[0],
+        (Ok(SECRET.to_vec()), true, Err(ErrorCode::CONV_ERR), true)
+    );
+    assert!(outcomes.iter().all(|outcome| *outcome == outcomes[0]));
+}
+
+#[test]
+fn req_auth_014_no_decision_code_reads_the_wall_clock() {
+    let sources = [
+        include_str!("native.rs"),
+        include_str!("transaction.rs"),
+        include_str!("worker.rs"),
+        include_str!("conversation.rs"),
+        include_str!("../authd.rs"),
+        include_str!("../authd/challenge.rs"),
+    ];
+    for source in sources {
+        for forbidden in ["SystemTime", "UNIX_EPOCH", "chrono", "time::OffsetDateTime"] {
+            assert!(!source.contains(forbidden), "{forbidden}");
+        }
+    }
 }
 
 #[test]
