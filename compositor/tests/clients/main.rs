@@ -2251,7 +2251,12 @@ fn req_lock_006_an_inhibitor_counts_only_while_its_surface_is_visible() {
 
     // A child inside the output holds the timer; outside it, or without a
     // buffer, it does not, however visible its parent is.
-    for (position, locks) in [((0, 0), false), ((WIDTH + 10, 0), true)] {
+    // The window geometry shifts the tree: a child at x = 0 is then off-screen.
+    for (position, geometry_x, locks) in [
+        ((0, 0), 0, false),
+        ((WIDTH + 10, 0), 0, true),
+        ((0, 0), 2, true),
+    ] {
         let (mut fixture, _peer) = idle_fixture();
         let mut client = fixture.connect();
         let window = fixture.map(&mut client, RED);
@@ -2260,11 +2265,19 @@ fn req_lock_006_an_inhibitor_counts_only_while_its_surface_is_visible() {
         child.attach(Some(&buffer), 0, 0);
         role.set_position(position.0, position.1);
         child.commit();
+        let width = WIDTH - geometry_x;
+        window
+            .xdg_surface
+            .set_window_geometry(geometry_x, 0, width, HEIGHT);
         window.surface.commit();
         let _inhibitor = client.inhibit_idle(&child);
         fixture.sync(&mut client);
         fixture.advance_to(fixture.now + 2 * IDLE);
-        assert_eq!(!unlocked(&fixture), locks, "child at {position:?}");
+        assert_eq!(
+            !unlocked(&fixture),
+            locks,
+            "child at {position:?}, {geometry_x}"
+        );
     }
     // A child without a buffer under a shown parent does not count.
     let (mut fixture, _peer) = idle_fixture();
