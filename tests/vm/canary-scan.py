@@ -17,13 +17,23 @@ MAX_FILE = 16 * 1024 * 1024
 
 
 def hits(needle: bytes):
-    journal = subprocess.run(
-        ["journalctl", "--no-pager", "-o", "export", "--all"],
-        capture_output=True,
-        check=True,
-    ).stdout
-    if needle in journal:
+    # Stream the export with bounded memory; keep a tail so a match that
+    # spans two chunks is still found.
+    with subprocess.Popen(
+        ["journalctl", "--no-pager", "-o", "export", "--all"], stdout=subprocess.PIPE
+    ) as journal:
+        tail = b""
+        found = False
+        while chunk := journal.stdout.read(1 << 20):
+            found = found or needle in tail + chunk
+            tail = chunk[-len(needle) :]
+    if journal.returncode != 0:
+        raise SystemExit("journalctl failed")
+    if found:
         yield "journal"
+    # Dumps are stored compressed, so their bytes prove nothing: any is a hit.
+    for dump in Path("/var/lib/systemd/coredump").glob("*"):
+        yield f"core dump {dump.name}"
     for pid in filter(str.isdigit, os.listdir("/proc")):
         if int(pid) == os.getpid():
             continue
