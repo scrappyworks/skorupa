@@ -1032,7 +1032,11 @@ mod tests {
         fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
             true
         }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            // Spans can carry the keycode as a field: any span counts.
+            let metadata = attributes.metadata();
+            let line = format!("span {} {}", metadata.target(), metadata.name());
+            self.0.lock().unwrap().push(line);
             tracing::span::Id::from_u64(1)
         }
         fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
@@ -1060,15 +1064,20 @@ mod tests {
         let recorder = Recorder::default();
         // The credential prompt is typed into while the session is hidden.
         tracing::subscriber::with_default(recorder.clone(), || {
-            for visible in [false, true] {
-                let now = Duration::from_secs(1);
-                state.set_session_visible(visible, now);
-                for code in CANARY {
-                    state.key(code, true, now);
-                }
-                for code in CANARY {
-                    state.key(code, false, now);
-                }
+            let now = Duration::from_secs(1);
+            state.set_session_visible(false, now);
+            for code in CANARY {
+                state.key(code, true, now);
+            }
+            // A key left down while hidden must not survive the reopening.
+            state.set_session_visible(true, now);
+            assert!(keyboard.pressed_keys().is_empty());
+            assert!(state.shortcut_keys.iter().all(Option::is_none));
+            for code in CANARY {
+                state.key(code, true, now);
+            }
+            for code in CANARY {
+                state.key(code, false, now);
             }
         });
         let events = recorder.0.lock().unwrap();
