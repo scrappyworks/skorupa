@@ -228,6 +228,26 @@ impl Compositor {
         Ok(())
     }
 
+    /// Creates the connection of a trusted renderer such as `lock/ui` and
+    /// returns its peer.
+    ///
+    /// Only a connection made here holds the role: the compositor keeps one
+    /// end and the launcher must hand the returned end to the renderer by
+    /// descriptor inheritance. No name, PID or UID can obtain it, and no
+    /// accepted socket can be promoted. The client gets the baseline globals
+    /// and one toplevel outside the layout.
+    ///
+    /// # Errors
+    ///
+    /// When the socket pair cannot be made or registered with the display.
+    pub fn open_trusted_renderer(&mut self) -> Result<UnixStream, Box<dyn Error>> {
+        let (ours, theirs) = UnixStream::pair()?;
+        self.display
+            .handle()
+            .insert_client(ours, Arc::new(State::new_trusted_client_state()))?;
+        Ok(theirs)
+    }
+
     /// One iteration of the event loop: client requests, due timers, at most
     /// one frame and outgoing events. With the session lock enabled this
     /// reads both system clocks. Otherwise `now` is the presentation time.

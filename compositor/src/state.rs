@@ -10,6 +10,7 @@ pub(crate) mod geometry;
 mod idle_inhibit;
 mod subsurface_position;
 pub(crate) mod subsurface_tree;
+mod trusted;
 
 use std::cell::Cell;
 use std::error::Error;
@@ -169,6 +170,8 @@ impl Window {
 pub(crate) struct ClientState {
     compositor: CompositorClientState,
     subsurfaces: AtomicUsize,
+    /// Set only for a connection made by `Compositor::add_trusted_renderer`.
+    trusted: bool,
 }
 
 impl ClientData for ClientState {}
@@ -194,6 +197,7 @@ pub struct State {
     /// Oldest first.
     pub(crate) windows: Vec<Window>,
     next_window_id: u64,
+    trusted_ui: Option<trusted::TrustedUi>,
     layout: WorkspaceLayout,
     /// What the layout last said: shown windows, bottom to top.
     pub(crate) placements: Vec<Placement>,
@@ -280,6 +284,7 @@ impl State {
             backend,
             windows: Vec::new(),
             next_window_id: 0,
+            trusted_ui: None,
             layout: WorkspaceLayout::new(config.output_size.0, config.output_size.1),
             placements: Vec::new(),
             focus: None,
@@ -303,6 +308,13 @@ impl State {
 
     pub(crate) fn new_client_state() -> ClientState {
         ClientState::default()
+    }
+
+    pub(crate) fn new_trusted_client_state() -> ClientState {
+        ClientState {
+            trusted: true,
+            ..ClientState::default()
+        }
     }
 
     fn output_size(&self) -> Size<i32, Logical> {
@@ -787,6 +799,9 @@ impl CompositorHandler for State {
         feedback::apply(surface);
         self.apply_buffer_mapping(surface);
         on_commit_buffer_handler::<Self>(surface);
+        if self.commit_trusted(surface) {
+            return;
+        }
         if let Some(index) = self
             .windows
             .iter()
@@ -863,6 +878,17 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        if trusted::holds_role(surface.wl_surface()) {
+            if self.trusted_slot_taken(&surface) {
+                admission::resource_limit_reached(
+                    surface.wl_surface(),
+                    c"the trusted renderer has one toplevel",
+                );
+            } else {
+                self.admit_trusted(surface);
+            }
+            return;
+        }
         let Some(id) = admission::take_window_id(&mut self.next_window_id, self.windows.len())
         else {
             admission::resource_limit_reached(
@@ -938,6 +964,9 @@ impl XdgShellHandler for State {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        if self.destroy_trusted(&surface) {
+            return;
+        }
         let Some(index) = self
             .windows
             .iter()
