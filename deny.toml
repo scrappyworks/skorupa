@@ -54,7 +54,7 @@ wildcards = "deny"
 # Path dependencies between our own crates carry no version.
 allow-wildcard-paths = true
 deny = [
-  { crate = "tokio", reason = "No process runs an async runtime; zbus uses async-io in the shell only." },
+  { crate = "tokio", reason = "No process runs an async runtime; zbus uses its own single-thread one (REQ-DEP-011)." },
   { crate = "openssl", reason = "Nothing here speaks TLS; no C crypto library in any process." },
   { crate = "openssl-sys", reason = "See openssl." },
   { crate = "chrono", wrappers = [
@@ -69,9 +69,16 @@ deny = [
   { crate = "lodepng", reason = "Use png." },
   { crate = "basic-toml", reason = "Use toml, in the shell and compositor only." },
   { crate = "bincode", reason = "Processes talk through skorupa-protocol frames." },
-  { crate = "dbus", reason = "Wraps the C libdbus; the shell uses zbus." },
+  { crate = "dbus", reason = "Wraps the C libdbus; the shell and the bridge use zbus." },
+  { crate = "zbus", wrappers = ["skorupa-bridge", "skorupa-shell"], reason = "REQ-DEP-011: D-Bus code only in the lock bridge and the shell." },
   { crate = "libseccomp", reason = "Wraps a C library; the sandbox builds its filters in Rust." },
   { crate = "tracing-subscriber", reason = "Logging goes to journald with structured fields, without this tree." },
+]
+
+# REQ-DEP-011: zbus is built with exactly these features, after Cargo unifies
+# them: no tokio, no async-io, no service side.
+features = [
+  { crate = "zbus", exact = true, allow = ["comms", "core", "default-rt", "proxy"] },
 ]
 
 [sources]

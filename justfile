@@ -14,7 +14,7 @@ default:
     @just --list --unsorted
 
 # Local checks verify formatting and leave the source tree unchanged.
-check: (lint-test "Cargo.toml") (lint-test "compositor/Cargo.toml") lint-fuzz budget req-lint fuzz-smoke-config deny
+check: (lint-test "Cargo.toml") (lint-test "compositor/Cargo.toml") lint-fuzz budget req-lint dep-gate fuzz-smoke-config deny
 
 # Clippy and the tests come from ONE compilation: Cargo builds the test
 # targets with clippy-driver in place of rustc for workspace crates, and
@@ -56,6 +56,11 @@ req-lint:
     python3 -B scripts/test_req_lint.py
     python3 -B scripts/req-lint.py
 
+# REQ-DEP-011: no workspace crate but the bridge and the shell reaches zbus, however indirectly.
+dep-gate:
+    python3 -B scripts/test_dep_gate.py
+    python3 -B scripts/dep-gate.py
+
 # Advisories, licenses, bans and sources for each lockfile. Fetches the RustSec database.
 deny:
     cargo deny --locked --manifest-path Cargo.toml --config deny.toml check {{ deny_flags }}
@@ -94,7 +99,7 @@ prove-grants:
 
 # Run the same checks as `check`, but compile in Nix rather than writing to a
 # host Cargo build directory. REQ-OPS-010/011 add pinned Quint and Kani checks.
-check-merge: budget req-lint fuzz-smoke-config
+check-merge: budget req-lint dep-gate fuzz-smoke-config
     bash scripts/check-merge.sh {{ deny_flags }}
 
 # Everything available in the Nix development shell.

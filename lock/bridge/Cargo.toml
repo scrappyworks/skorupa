@@ -10,6 +10,14 @@ publish.workspace = true
 
 [dependencies]
 skorupa-protocol = { path = "../../protocol" }
+# D-Bus for logind and polkit. Pure Rust, its own single-thread runtime, no tokio
+# (REQ-DEP-011); `serde` and the proc macros come with it.
+# REQ-DEP-006: zbus 6.6.0 from crates.io (github.com/z-galaxy/zbus), MIT. `cargo deny
+# check advisories` was clean on 2026-12-03. With these features it adds 38 locked
+# packages across all targets, zbus itself included (zbus_macros, zbus_utils, zruntime,
+# endi, serde, winnow and their dependencies); `deny.toml` pins its feature set and
+# which crates may depend on it.
+zbus = { version = "6.5", default-features = false, features = ["proxy", "default-rt"] }
 
 [lints]
 workspace = true
