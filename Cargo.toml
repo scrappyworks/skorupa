@@ -8,7 +8,7 @@
 # and `fuzz/Cargo.toml` repeat the tables below. Change them together.
 [workspace]
 resolver = "3"
-members = ["protocol", "shell", "lock", "sandbox", "sim"]
+members = ["protocol", "shell", "lock", "lock/bridge", "sandbox", "sim"]
 exclude = ["compositor", "fuzz"]
 
 [workspace.package]
