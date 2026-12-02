@@ -212,8 +212,8 @@ fixed timer.
 ## Dependencies
 
 - Smithay pinned without patches. Optional `reis` is proposed upstream.
-- No tokio. zbus (default features off, `async-io`) only in the shell and `lock/bridge`, which is its own crate so that no D-Bus code is linked into `authd`, `pwcheck` or `lock/ui` (REQ-DEP-011).
-- `serde` and `toml` only in the shell and the compositor; other parts parse their own small formats.
+- No tokio. zbus 6 (default features off, `proxy` and its own single-thread runtime) only in the shell and `lock/bridge`, which is its own crate so that no D-Bus code is linked into `authd`, `pwcheck` or `lock/ui` (REQ-DEP-011).
+- `serde` and `toml` only in the shell and the compositor, and `serde` in `lock/bridge` because zbus needs it; other parts parse their own small formats.
 - `png` instead of `image`, no `resvg`.
 - `cargo deny` blocks known vulnerabilities and warns on unmaintained crates.
 
