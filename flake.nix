@@ -77,6 +77,7 @@
         root = ./.;
         fileset = lib.fileset.unions [
           ./budget.toml
+          ./Cargo.lock
           ./scripts
           (lib.fileset.fileFilter (file: file.hasExt "rs") ./.)
           ./docs/requirements.md
@@ -341,6 +342,10 @@
           touch $out
         '';
 
+        authd-deps = script "authd-deps" [ pkgs.python3 ] ''
+          python3 -B scripts/test_authd_deps.py
+          python3 -B scripts/authd-deps.py
+        '';
         budget = script "budget" [ pkgs.python3 pkgs.tokei ] "python3 -B scripts/budget.py";
         req-lint = script "req-lint" [ pkgs.python3 ] ''
           python3 -B scripts/test_req_lint.py
