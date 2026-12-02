@@ -105,6 +105,18 @@ fn req_auth_020_a_descriptor_in_a_later_part_of_the_frame_counts() {
 }
 
 #[test]
+fn req_auth_002_a_verdict_is_not_a_challenge() {
+    let (compositor, authd) = UnixStream::pair().unwrap();
+    let verdict = Message::Verdict(challenge(1).verdict(Outcome::Granted));
+    let mut bytes = [0; MAX_FRAME_LEN];
+    let len = verdict.encode(&mut bytes).unwrap();
+    // A valid credential channel comes with it: the kind alone is refused.
+    send_part(&compositor, &bytes[..len], &[credential(b"")]);
+    let result = receive_challenge(&authd, LIMIT);
+    assert!(matches!(result, Err(ServeError::Protocol)));
+}
+
+#[test]
 fn req_auth_020_only_a_connected_unix_stream_is_adopted() {
     let (connected, _peer) = UnixStream::pair().unwrap();
     assert!(adopt(connected.into()).is_ok());
