@@ -309,7 +309,7 @@ fn req_auth_008_password_types_print_no_content() {
     const CANARIES: [&[u8]; 2] = [b"canary-\xff-password", b"canary-has\xc5\x82o"];
     assert!(!implements_debug!(PasswordBuffer));
     // The guard that borrows the raw frame during I/O.
-    assert!(!implements_debug!(super::Wipe<'static>));
+    assert!(!implements_debug!(super::Wipe<'static, 4>));
     let mut frame = Vec::new();
     for canary in CANARIES {
         frame.clear();
