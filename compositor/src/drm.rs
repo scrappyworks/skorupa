@@ -629,10 +629,19 @@ impl Devices {
         handle.insert_source(
             LibinputInputBackend::new(input.clone()),
             move |event, (), compositor| {
-                if let InputEvent::Keyboard { event } = event
-                    && let Some(pressed) = seat_key_transition(event.state(), event.count())
-                {
-                    compositor.key_at(event.key_code().raw(), pressed, read_lock_clocks());
+                match event {
+                    InputEvent::Keyboard { event } => {
+                        if let Some(pressed) = seat_key_transition(event.state(), event.count()) {
+                            compositor.key_at(event.key_code().raw(), pressed, read_lock_clocks());
+                        } else {
+                            // REQ-LOCK-005: a key the seat folds into another
+                            // keyboard's state is still the user's activity.
+                            compositor.idle_activity();
+                        }
+                    }
+                    InputEvent::DeviceRemoved { .. } => {}
+                    // REQ-LOCK-005: pointer, touch and tablet input is activity.
+                    _ => compositor.idle_activity(),
                 }
             },
         )?;

@@ -309,6 +309,7 @@ impl State {
     /// The timers that are due, then the event-loop tail. At most one frame
     /// is rendered per call.
     pub(crate) fn tick(&mut self, now: Duration, sample: &mut impl FnMut() -> Clocks) {
+        self.tick_idle(now, sample);
         self.blank_uncovered_output(now);
         // Each kind at most once: a timer armed while these run is due
         // later than `now`, and if not, the next call takes it.
@@ -489,6 +490,8 @@ impl State {
         // REQ-LOCK-025: rendering and fence checks can outlive the clock
         // sample used to select the scene. Check again before submission.
         let now = self.refresh_lock_clock(now, sample);
+        // REQ-LOCK-005: the same fresh sample can be past the idle deadline.
+        self.tick_idle(now, sample);
         if !protected && !self.session_visible() {
             if let Backend::Drm(backend) = &mut self.backend {
                 backend.discard_prepared();
