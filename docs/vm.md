@@ -74,7 +74,9 @@ sends EOF after the worker reads the frame, without inspecting its bytes.
 The VM does not infer when the worker polls for EOF; a deterministic Rust
 socket test delivers EOF at the readiness wait and a second checks timeout
 rather than an immediate nonblocking error when EOF never arrives.
-The executable uses `WorkerOutcome` exit codes and must return before the
+The executable uses `WorkerOutcome` exit codes, sends the same value as the
+only byte on the stream (a peer that left bytes unread may see a reset
+instead, only for unavailable), and must return before the
 harness's 15-second process limit, including on missing EOF. The transport
 fixture uses a secret-free PAM auth marker: a complete request must trigger
 it, while a malformed frame, truncated frame, second frame or missing EOF

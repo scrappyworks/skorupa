@@ -156,6 +156,22 @@ def expect_process(service, operations, payload, label, expected, canaries, *,
                     if len(output) > limit:
                         raise AssertionError((label, operations, "target output limit"))
             status = trial.wait(timeout=max(0, deadline - time.monotonic()))
+            if mode == "--worker":
+                # REQ-AUTH-006: the peer gets the outcome as the only byte.
+                # Linux resets instead if the worker left request bytes unread,
+                # which only an unavailable outcome may do.
+                reply = b""
+                try:
+                    while chunk := peer.recv(2 - len(reply)):
+                        reply += chunk
+                        if len(reply) > 1:
+                            break
+                except ConnectionResetError:
+                    reply = None
+                if reply != bytes([status]) and not (
+                    reply is None and status == Outcome.UNAVAILABLE
+                ):
+                    raise AssertionError((label, operations, "reply", reply, status))
         finally:
             if trial.poll() is None:
                 trial.kill()

@@ -530,3 +530,41 @@ fn req_auth_003_worker_only_reports_policy_denial_after_checked_cleanup() {
         );
     }
 }
+
+#[test]
+fn req_auth_006_worker_replies_with_exactly_its_outcome() {
+    use crate::pam::WorkerOutcome;
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    for (mut script, bytes, expected) in [
+        (Script::default(), REQUEST, WorkerOutcome::Accepted),
+        (
+            Script {
+                fault: Some(Call::Authenticate),
+                ..Script::default()
+            },
+            REQUEST,
+            WorkerOutcome::Denied,
+        ),
+        (Script::default(), &REQUEST[..3], WorkerOutcome::Unavailable),
+    ] {
+        let (mut peer, worker) = UnixStream::pair().unwrap();
+        peer.write_all(bytes).unwrap();
+        peer.shutdown(Shutdown::Write).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let outcome = crate::pam::check_request(
+            worker,
+            deadline,
+            &mut script,
+            OsStr::new("fixture-service"),
+            OsStr::new(USER),
+        );
+        assert_eq!(outcome, expected);
+        let mut reply = Vec::new();
+        peer.read_to_end(&mut reply).unwrap();
+        assert_eq!(reply, [expected as u8]);
+    }
+}
