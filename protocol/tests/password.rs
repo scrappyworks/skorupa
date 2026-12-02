@@ -53,6 +53,18 @@ fn req_proto_012_password_has_its_own_wire_kind() {
     );
 }
 
+/// REQ-AUTH-002: the verdict is a control-channel message only; the password
+/// channel, the one other channel `authd` reads, refuses it as another kind.
+#[test]
+fn req_auth_002_the_password_channel_refuses_a_verdict() {
+    let verdict = include_bytes!("../../fuzz/seeds/decode/verdict-granted");
+    assert!(matches!(
+        skorupa_protocol::decode(verdict),
+        Ok((skorupa_protocol::Message::Verdict(_), _))
+    ));
+    assert_eq!(password::decode(verdict).unwrap_err(), Error::WrongKind);
+}
+
 #[test]
 fn req_auth_007_limits_and_invalid_bytes_are_refused() {
     let max = [b'x'; MAX_PASSWORD_LEN];
