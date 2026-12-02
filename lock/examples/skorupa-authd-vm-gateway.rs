@@ -1,48 +1,69 @@
-//! VM stand-in for the `authd` process (REQ-AUTH-018, REQ-AUTH-019).
+//! VM gateway between the compositor and the real `skorupa-authd`
+//! (REQ-AUTH-018, REQ-AUTH-020).
 //!
-//! Usage: `skorupa-authd-vm CONTROL` with the compositor's private channel on
-//! stdin and stdout. It runs the real `Challenges` and `judge` against the
-//! installed `pwcheck` socket. Until `lock/ui` exists, the credential channel
-//! for attempt N is the one connection accepted on `CONTROL/credential-N.sock`,
-//! an endpoint that exists only while that attempt waits for it.
+//! Usage: `skorupa-authd-vm-gateway AUTHD CONTROL` with the compositor's
+//! private channel on stdin and stdout. It starts `AUTHD` on a private
+//! connection and relays challenges and verdicts. Until `lock/ui` exists, the
+//! credential channel for attempt N is the one connection accepted on
+//! `CONTROL/credential-N.sock`, an endpoint that exists only while that
+//! attempt waits for it. The gateway sends that connection to `AUTHD` with the
+//! challenge, as the compositor will send the channel it gives `lock/ui`.
 
 use std::error::Error;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use skorupa_lock::authd::{Challenges, connect_pwcheck, judge};
+use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+use skorupa_lock::authd::Challenges;
 use skorupa_protocol::{MAX_FRAME_LEN, Message, Outcome, PREFIX_LEN, decode, frame_len};
 
-const PWCHECK: &str = "/run/skorupa-pwcheck.sock";
-/// One deadline per attempt for the credential connection, its read and the
-/// `pwcheck` exchange, counted from receipt of the challenge. It ends 5 s
-/// before the compositor's 30 s `ATTEMPT_TIMEOUT`, so a promptly delivered
-/// challenge is never checked after the compositor retires it. The clocks are
-/// not shared: if delivery stalls longer, the compositor still drops the
-/// late verdict.
+/// The credential connection must arrive within this time of the challenge.
+/// Only this gateway waits for the connection; with a channel sent at once,
+/// as the compositor will, `authd`'s own 25 s bound is the whole budget. A
+/// verdict that comes after the compositor's 30 s is dropped there.
 const ATTEMPT_LIMIT: Duration = Duration::from_secs(25);
+/// `authd` answers within its own 25 s limit; this covers its exchange.
+const VERDICT_LIMIT: Duration = Duration::from_secs(28);
+
+/// Stops `authd` with the gateway.
+struct Authd(Child);
+
+impl Drop for Authd {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let control = PathBuf::from(std::env::args_os().nth(1).ok_or("expected CONTROL")?);
+    let mut args = std::env::args_os().skip(1);
+    let authd = args.next().ok_or("expected AUTHD")?;
+    let control = PathBuf::from(args.next().ok_or("expected CONTROL")?);
+    let (ours, theirs) = UnixStream::pair()?;
+    let _authd = Authd(
+        Command::new(authd)
+            .stdin(Stdio::from(std::os::fd::OwnedFd::from(theirs)))
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
-    let mut challenges = Challenges::default();
     let mut number = 0;
+    let mut held = Challenges::default();
     loop {
         let mut bytes = [0; MAX_FRAME_LEN];
-        let mut prefix = [0; PREFIX_LEN];
-        input.read_exact(&mut prefix)?;
-        let len = frame_len(prefix)?;
-        bytes[..PREFIX_LEN].copy_from_slice(&prefix);
-        input.read_exact(&mut bytes[PREFIX_LEN..len])?;
+        let len = read_frame(&mut input, &mut bytes)?;
         let (Message::Challenge(challenge), _) = decode(&bytes[..len])? else {
             return Err("unexpected message from the compositor".into());
         };
-        if !challenges.would_admit(&challenge) {
+        // A challenge authd would refuse gets no endpoint and no verdict.
+        if !held.would_admit(&challenge) {
             continue;
         }
         number += 1;
@@ -50,17 +71,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         let Some(credential) = credential_channel(&control, number, deadline)? else {
             continue;
         };
-        if !challenges.admit(challenge, credential) {
-            return Err("an admissible challenge was refused".into());
-        }
-        let Some(verdict) = judge(
-            &mut challenges,
-            || connect_pwcheck(Path::new(PWCHECK), deadline),
-            deadline,
-        ) else {
-            continue;
+        let borrowed = [credential.as_fd()];
+        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control_data = SendAncillaryBuffer::new(&mut space);
+        control_data.push(SendAncillaryMessage::ScmRights(&borrowed));
+        sendmsg(
+            &ours,
+            &[IoSlice::new(&bytes[..len])],
+            &mut control_data,
+            SendFlags::empty(),
+        )?;
+        drop(credential);
+        held.admit(challenge, UnixStream::pair()?.0);
+        ours.set_read_timeout(Some(VERDICT_LIMIT))?;
+        let mut reply = &ours;
+        let len = read_frame(&mut reply, &mut bytes)?;
+        let (Message::Verdict(verdict), _) = decode(&bytes[..len])? else {
+            return Err("unexpected message from authd".into());
         };
-        let len = Message::Verdict(verdict).encode(&mut bytes)?;
         output.write_all(&bytes[..len])?;
         output.flush()?;
         let label = match verdict.outcome {
@@ -69,6 +97,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         fs::write(control.join(format!("verdict-{number}-{label}")), [])?;
     }
+}
+
+/// Reads one whole frame into `bytes` and returns its length.
+fn read_frame(
+    input: &mut impl Read,
+    bytes: &mut [u8; MAX_FRAME_LEN],
+) -> Result<usize, Box<dyn Error>> {
+    let mut prefix = [0; PREFIX_LEN];
+    input.read_exact(&mut prefix)?;
+    let len = frame_len(prefix)?;
+    bytes[..PREFIX_LEN].copy_from_slice(&prefix);
+    input.read_exact(&mut bytes[PREFIX_LEN..len])?;
+    Ok(len)
 }
 
 /// Opens the endpoint for attempt `number`, announces the challenge and takes

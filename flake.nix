@@ -213,13 +213,23 @@
         meta.mainProgram = "skorupa-pwcheck";
       });
 
-      # The authd stand-in for the lock-to-unlock VM.
-      authdVm = package (main // {
-        pname = "skorupa-authd-vm";
+      # The real authd, and the gateway that gives it a credential channel with
+      # each challenge until lock/ui exists, for the lock-to-unlock VM.
+      authd = package (main // {
+        pname = "skorupa-authd";
         CARGO_PROFILE = "dev";
-        cargoExtraArgs = "--locked -p skorupa-lock --example skorupa-authd-vm";
-        meta.mainProgram = "skorupa-authd-vm";
+        cargoExtraArgs = "--locked --bin skorupa-authd";
+        meta.mainProgram = "skorupa-authd";
       });
+      authdGateway = package (main // {
+        pname = "skorupa-authd-vm-gateway";
+        CARGO_PROFILE = "dev";
+        cargoExtraArgs = "--locked -p skorupa-lock --example skorupa-authd-vm-gateway";
+        meta.mainProgram = "skorupa-authd-vm-gateway";
+      });
+      authdSeat = pkgs.writeShellScriptBin "skorupa-authd-seat" ''
+        exec ${authdGateway}/bin/skorupa-authd-vm-gateway ${authd}/bin/skorupa-authd "$@"
+      '';
 
       script =
         name: tools: command:
@@ -258,7 +268,7 @@
         vm-authd-session = import ./tests/vm/authd-session.nix {
           inherit pkgs;
           compositor = vmCompositor;
-          authd = authdVm;
+          authd = authdSeat;
           worker = pwcheck;
         };
 
