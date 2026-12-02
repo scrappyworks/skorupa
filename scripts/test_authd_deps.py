@@ -9,7 +9,7 @@ from pathlib import Path
 
 GATE = Path(__file__).with_name("authd-deps.py").resolve()
 ROOT = Path(__file__).resolve().parent.parent
-REGISTRY = "registry+https://example.invalid/index"
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 
 
 def lock(*packages: tuple) -> str:
@@ -62,6 +62,12 @@ class AuthdDependencyTests(unittest.TestCase):
         for name in ("rustix", "dbusfoo-not", "zeroize"):
             self.assertFalse(gate.forbidden(name), name)
 
+    def test_req_auth_010_a_crate_from_another_source_is_unreviewed(self):
+        git = "git+https://example.invalid/rustix"
+        result = self.run_gate(lock(("skorupa-lock", ("rustix",)), ("rustix", "1.0.0", git, ())))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unreviewed rustix", result.stderr)
+
     def test_req_auth_010_same_name_and_version_from_two_sources_stay_apart(self):
         registry, git = REGISTRY, "git+https://example.invalid/r"
         result = self.run_gate(
@@ -74,6 +80,28 @@ class AuthdDependencyTests(unittest.TestCase):
             )
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_req_auth_010_a_dev_dependency_cycle_to_the_root_is_not_unreviewed(self):
+        result = self.run_gate(
+            lock(
+                ("skorupa-lock", ("skorupa-protocol",)),
+                ("skorupa-protocol", "1.0.0", None, ("skorupa-lock",)),
+            )
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_req_auth_010_a_git_crate_at_another_revision_is_unreviewed(self):
+        fork = "git+https://github.com/scrappyworks/rust-pam-client?rev=0000#0000"
+        result = self.run_gate(
+            lock(("skorupa-lock", ("pam-client2",)), ("pam-client2", "1.0.0", fork, ()))
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unreviewed pam-client2", result.stderr)
+
+    def test_req_auth_010_an_unreviewed_crate_fails(self):
+        result = self.run_gate(lock(("skorupa-lock", ("sdl2",)), ("sdl2", ())))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unreviewed sdl2", result.stderr)
 
     def test_req_auth_010_two_versions_keep_their_own_dependencies(self):
         result = self.run_gate(
@@ -98,7 +126,8 @@ class AuthdDependencyTests(unittest.TestCase):
                 ("zbus", ()),
             )
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        # The git crate is not reviewed here, but the edge must resolve.
+        self.assertNotIn("does not name", result.stderr)
 
     def test_req_auth_010_the_repository_lock_file_passes(self):
         result = subprocess.run(

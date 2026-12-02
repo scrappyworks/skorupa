@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """Check that `authd` links no D-Bus, network or GUI crate (REQ-AUTH-010).
 
-`skorupa-authd` is a binary of the `skorupa-lock` package. Cargo records
-dependencies per package, so this covers everything reachable from it in
-Cargo.lock, development dependencies included; a bridge or UI is another package.
+`skorupa-authd` is a binary of the `skorupa-lock` package, and Cargo records
+dependencies per package, so the check covers every crate reachable from that
+package in Cargo.lock, including development dependencies. A D-Bus bridge or
+a UI belongs in another package.
+
+A crate on the deny list is refused by name. Any other crate that is not on
+the allow list is refused until someone has reviewed it and added it there.
+
+    authd-deps.py [--lockfile Cargo.lock] [--package skorupa-lock]
 """
 
 import argparse
@@ -24,12 +30,35 @@ FORBIDDEN = (
 )
 
 
+# Reviewed crates and the exact origin each may come from; the origin of a git
+# crate includes its pinned revision. Adding a crate, or moving one to another
+# origin or revision, is a decision about what `authd` links. `None` is a path
+# crate of this workspace.
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+PAM_FORK = "git+https://github.com/scrappyworks/rust-pam-client?rev=f70e1dfd5f4eeeecc4435a3b0037e54a1ef317f9"
+ALLOWED = {
+    CRATES_IO: frozenset((
+        "autocfg", "bitflags", "cfg-if", "chacha20", "core_detect", "cpufeatures", "errno",
+        "getrandom", "libc", "linux-raw-sys", "num-traits", "pam-sys2", "proptest", "r-efi",
+        "rand", "rand_core", "rand_xorshift", "regex-syntax", "rustix", "rustversion",
+        "unarray", "windows-link", "windows-sys", "zeroize",
+    )),
+    PAM_FORK: frozenset(("pam-client2",)),
+    None: frozenset(("skorupa-protocol",)),
+}
+
+
+def origin(source: str | None) -> str | None:
+    """The source without the resolved commit that a git source ends with."""
+    return None if source is None else source.split("#", 1)[0]
+
+
 def forbidden(name: str) -> bool:
     return any(name == entry or (entry.endswith("-") and name.startswith(entry)) for entry in FORBIDDEN)
 
 
-def reachable(lock: dict, package: str) -> set[str]:
-    """The name of every crate that `package` depends on, directly or not.
+def reachable(lock: dict, package: str) -> set[tuple[str, str | None]]:
+    """The (name, origin) of every crate that `package` depends on.
 
     Edges follow the exact package a lock entry names: name, version and
     source, so two crates that share a name keep their own dependencies.
@@ -65,7 +94,8 @@ def reachable(lock: dict, package: str) -> set[str]:
             if key not in seen:
                 seen.add(key)
                 pending.append(key)
-    return {name for name, _, _ in seen}
+    # A dev-dependency cycle can lead back to the package itself.
+    return {(name, origin(source)) for name, _, source in seen - set(roots)}
 
 
 def main() -> int:
@@ -75,10 +105,16 @@ def main() -> int:
     arguments = parser.parse_args()
     lock = tomllib.loads(arguments.lockfile.read_text())
     linked = reachable(lock, arguments.package)
-    refused = sorted(name for name in linked if forbidden(name))
+    refused = sorted(name for name, _ in linked if forbidden(name))
+    unreviewed = sorted(
+        name for name, kind in linked
+        if not forbidden(name) and name not in ALLOWED.get(kind, ())
+    )
     for name in refused:
         print(f"authd-deps: {arguments.package} links {name} (REQ-AUTH-010)", file=sys.stderr)
-    return 1 if refused else 0
+    for name in unreviewed:
+        print(f"authd-deps: {arguments.package} links unreviewed {name}; review it and add it to ALLOWED", file=sys.stderr)
+    return 1 if refused or unreviewed else 0
 
 
 if __name__ == "__main__":
