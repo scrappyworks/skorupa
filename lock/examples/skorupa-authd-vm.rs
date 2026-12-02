@@ -18,11 +18,13 @@ use skorupa_lock::authd::{Challenges, connect_pwcheck, judge};
 use skorupa_protocol::{MAX_FRAME_LEN, Message, Outcome, PREFIX_LEN, decode, frame_len};
 
 const PWCHECK: &str = "/run/skorupa-pwcheck.sock";
-/// Bounds the credential read and the `pwcheck` exchange of one attempt.
-const ATTEMPT_LIMIT: Duration = Duration::from_secs(10);
-/// How long an attempt's endpoint waits for its one connection, standing in
-/// for the time a user has to type.
-const CREDENTIAL_LIMIT: Duration = Duration::from_secs(60);
+/// One deadline per attempt for the credential connection, its read and the
+/// `pwcheck` exchange, counted from receipt of the challenge. It ends 5 s
+/// before the compositor's 30 s `ATTEMPT_TIMEOUT`, so a promptly delivered
+/// challenge is never checked after the compositor retires it. The clocks are
+/// not shared: if delivery stalls longer, the compositor still drops the
+/// late verdict.
+const ATTEMPT_LIMIT: Duration = Duration::from_secs(25);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let control = PathBuf::from(std::env::args_os().nth(1).ok_or("expected CONTROL")?);
@@ -44,14 +46,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             continue;
         }
         number += 1;
-        let typing = Instant::now() + CREDENTIAL_LIMIT;
-        let Some(credential) = credential_channel(&control, number, typing)? else {
+        let deadline = Instant::now() + ATTEMPT_LIMIT;
+        let Some(credential) = credential_channel(&control, number, deadline)? else {
             continue;
         };
         if !challenges.admit(challenge, credential) {
             return Err("an admissible challenge was refused".into());
         }
-        let deadline = Instant::now() + ATTEMPT_LIMIT;
         let Some(verdict) = judge(
             &mut challenges,
             || connect_pwcheck(Path::new(PWCHECK), deadline),
@@ -72,27 +73,44 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 /// Opens the endpoint for attempt `number`, announces the challenge and takes
 /// at most one connection before `deadline`. The endpoint is gone afterwards,
-/// so a client that comes late, or for an earlier attempt, reaches nothing.
+/// on every path, so a client that comes late, or for an earlier attempt,
+/// reaches nothing.
 fn credential_channel(
     control: &Path,
     number: u32,
     deadline: Instant,
 ) -> io::Result<Option<UnixStream>> {
-    let path = control.join(format!("credential-{number}.sock"));
-    let listener = UnixListener::bind(&path)?;
-    listener.set_nonblocking(true)?;
+    let endpoint = Endpoint::bind(control.join(format!("credential-{number}.sock")))?;
     fs::write(control.join(format!("challenge-{number}")), [])?;
-    let accepted = accept_by(&listener, deadline);
-    fs::remove_file(&path)?;
-    accepted
+    accept_by(&endpoint.listener, deadline)
 }
 
+/// A listening socket whose path is unlinked when it is dropped.
+struct Endpoint {
+    path: PathBuf,
+    listener: UnixListener,
+}
+
+impl Endpoint {
+    fn bind(path: PathBuf) -> io::Result<Self> {
+        let listener = UnixListener::bind(&path)?;
+        let endpoint = Self { path, listener };
+        endpoint.listener.set_nonblocking(true)?;
+        Ok(endpoint)
+    }
+}
+
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// The first connection before `deadline`, or `None` once it has passed. A
+/// connection accepted at or after the deadline is dropped unread.
 fn accept_by(listener: &UnixListener, deadline: Instant) -> io::Result<Option<UnixStream>> {
     loop {
-        let Some(left) = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|left| !left.is_zero())
-        else {
+        let Some(left) = remaining(deadline) else {
             return Ok(None);
         };
         let timeout = Timespec::try_from(left).map_err(io::Error::other)?;
@@ -101,14 +119,21 @@ fn accept_by(listener: &UnixListener, deadline: Instant) -> io::Result<Option<Un
             Ok(_) | Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(error.into()),
         }
+        if remaining(deadline).is_none() {
+            return Ok(None);
+        }
         match listener.accept() {
-            Ok((stream, _)) => {
-                // A connection accepted from a nonblocking listener is
-                // blocking on Linux; `judge` bounds its reads itself.
-                return Ok(Some(stream));
-            }
+            // A connection accepted from a nonblocking listener is blocking
+            // on Linux; `judge` bounds its reads itself.
+            Ok((stream, _)) => return Ok(remaining(deadline).map(|_| stream)),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(error),
         }
     }
+}
+
+fn remaining(deadline: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
 }

@@ -88,5 +88,20 @@ pkgs.testers.runNixOSTest {
         machine.succeed("skorupa-vm-credential send correct 5")
         machine.wait_for_file(f"{control}/verdict-5-granted")
         machine.wait_for_file(f"{control}/phase-4-unlocked")
+
+    with subtest("a credential after the attempt deadline is never checked"):
+        machine.succeed(f"touch {control}/lock-2")
+        machine.wait_for_file(f"{control}/phase-5-locked")
+        machine.wait_for_file(f"{control}/challenge-6")
+        # Past the stand-in's 25 s attempt limit, before the compositor's 30 s.
+        machine.sleep(27)
+        machine.fail("skorupa-vm-credential send correct 6")
+        machine.succeed(f"test ! -e {control}/credential-6.sock")
+        machine.wait_for_file(f"{control}/challenge-7")
+        machine.succeed(f"test -z \"$(ls {control} | grep '^verdict-6-')\"")
+        machine.succeed(f"test ! -e {control}/phase-6-unlocked")
+        machine.succeed("skorupa-vm-credential send correct 7")
+        machine.wait_for_file(f"{control}/verdict-7-granted")
+        machine.wait_for_file(f"{control}/phase-6-unlocked")
   '';
 }
