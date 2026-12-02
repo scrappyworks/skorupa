@@ -68,11 +68,19 @@ pkgs.testers.runNixOSTest {
         machine.succeed("journalctl --no-pager -g 'account alice has expired'")
         machine.succeed(f"test ! -e {control}/phase-4-unlocked")
 
-    with subtest("the restored account unlocks on the next attempt"):
+    with subtest("an unavailable checker keeps the session locked"):
         machine.succeed("chage -E -1 alice")
+        machine.succeed("systemctl stop skorupa-pwcheck.socket")
         machine.wait_for_file(f"{control}/challenge-4")
         machine.succeed("skorupa-vm-credential send correct")
-        machine.wait_for_file(f"{control}/verdict-4-granted")
+        machine.wait_for_file(f"{control}/verdict-4-denied")
+        machine.succeed(f"test ! -e {control}/phase-4-unlocked")
+
+    with subtest("the restored account unlocks on the next attempt"):
+        machine.succeed("systemctl start skorupa-pwcheck.socket")
+        machine.wait_for_file(f"{control}/challenge-5")
+        machine.succeed("skorupa-vm-credential send correct")
+        machine.wait_for_file(f"{control}/verdict-5-granted")
         machine.wait_for_file(f"{control}/phase-4-unlocked")
   '';
 }
