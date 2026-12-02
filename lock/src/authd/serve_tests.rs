@@ -10,10 +10,13 @@ use rustix::net::{
     SocketFlags, SocketType, bind, listen, sendmsg, socket_with,
 };
 use skorupa_protocol::{
-    Attempt, Challenge, CompositorInstance, LockEpoch, MAX_FRAME_LEN, Message, SessionId,
+    Attempt, Challenge, CompositorInstance, LockEpoch, MAX_FRAME_LEN, Message, Outcome, SessionId,
+    decode,
 };
 
-use super::{ServeError, adopt, receive_challenge};
+use super::{ServeError, adopt, receive_challenge, serve};
+
+const GOOD: &[u8] = b"\x0c\0\0\0\x01\x03synthetic\xff";
 
 const LIMIT: Duration = Duration::from_millis(200);
 /// For tests whose whole frame is already queued.
@@ -159,4 +162,85 @@ fn req_auth_020_a_stalled_frame_ends_by_its_deadline() {
             "{limit:?}"
         );
     }
+}
+
+/// Runs `serve` against a fake `pwcheck` that accepts exactly `GOOD`.
+fn run(script: impl FnOnce(&UnixStream)) -> (Result<(), ServeError>, Vec<Outcome>, usize) {
+    let (compositor, authd) = UnixStream::pair().unwrap();
+    let server = thread::spawn(move || {
+        let mut asked = 0;
+        let result = serve(
+            &authd,
+            |_| {
+                asked += 1;
+                let (client, mut worker) = UnixStream::pair()?;
+                thread::spawn(move || {
+                    let mut request = Vec::new();
+                    worker.read_to_end(&mut request).unwrap();
+                    worker
+                        .write_all(if request == GOOD { b"\0" } else { b"\x01" })
+                        .unwrap();
+                });
+                Ok(client)
+            },
+            Duration::from_secs(5),
+        );
+        (result, asked)
+    });
+    script(&compositor);
+    let _ = compositor.shutdown(Shutdown::Write);
+    let (result, asked) = server.join().unwrap();
+    let mut replies = Vec::new();
+    let _ = (&compositor).read_to_end(&mut replies);
+    let mut outcomes = Vec::new();
+    while !replies.is_empty() {
+        let (Message::Verdict(verdict), used) = decode(&replies).unwrap() else {
+            panic!("authd sent something but a verdict");
+        };
+        assert_eq!(
+            verdict.compositor_instance,
+            challenge(0).compositor_instance
+        );
+        outcomes.push(verdict.outcome);
+        replies.drain(..used);
+    }
+    (result, outcomes, asked)
+}
+
+#[test]
+fn req_auth_018_each_challenge_is_judged_from_its_own_channel() {
+    let (result, outcomes, asked) = run(|compositor| {
+        send(
+            compositor,
+            challenge(1),
+            &[credential(b"\x0c\0\0\0\x01\x03synthetic\xfe")],
+        );
+        send(compositor, challenge(2), &[credential(GOOD)]);
+    });
+    assert!(result.is_ok());
+    assert_eq!(outcomes, [Outcome::Denied, Outcome::Granted]);
+    assert_eq!(asked, 2);
+}
+
+#[test]
+fn req_auth_019_a_replayed_challenge_is_not_judged_again() {
+    let (result, outcomes, asked) = run(|compositor| {
+        send(compositor, challenge(1), &[credential(GOOD)]);
+        send(compositor, challenge(1), &[credential(GOOD)]);
+    });
+    assert!(result.is_ok());
+    assert_eq!((outcomes, asked), (vec![Outcome::Granted], 1));
+}
+
+#[test]
+fn req_auth_020_an_idle_inherited_connection_is_waited_on() {
+    let (compositor, authd) = UnixStream::pair().unwrap();
+    authd.set_nonblocking(true).unwrap();
+    authd
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    let server = thread::spawn(move || serve(&authd, |_| unreachable!(), Duration::from_secs(1)));
+    thread::sleep(Duration::from_millis(100));
+    drop(compositor);
+    assert!(server.join().unwrap().is_ok());
 }
