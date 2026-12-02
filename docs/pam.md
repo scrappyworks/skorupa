@@ -24,6 +24,9 @@ whose `ConversationHandler` the COSMIC locker uses for the same
 | Invalid `pam_converse` arguments bypass `conversation_failed` | `d0c53fb` |
 | Binary replies and the size table panic on allocation failure | `913fe61` |
 | No way to read stacks from a directory without the system `other` | `f8b05f1` (`Context::new_in_confdir`) |
+| Empty `confdir` or a path-valued service escapes the directory; partial replies wiped only after the failure callback | `f70e1df`, `a6ce16d` |
+
+The fork needs Linux-PAM 1.4 or later (`pam_start_confdir`).
 
 ## Ownership under `pam_conv(3)`
 
