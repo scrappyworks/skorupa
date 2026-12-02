@@ -587,10 +587,7 @@ fn req_auth_014_the_decision_does_not_depend_on_the_clock_origin() {
         }
     }
     // The edges differ from each other, so the loop tests the deadline.
-    assert_eq!(
-        run(Duration::ZERO, ATTEMPT_TIMEOUT - edge).1,
-        Phase::Unlocked
-    );
+    assert_eq!(run(Duration::ZERO, before).1, Phase::Unlocked);
     assert_eq!(run(Duration::ZERO, ATTEMPT_TIMEOUT + edge).1, Phase::Locked);
 }
 
