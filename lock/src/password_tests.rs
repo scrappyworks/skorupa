@@ -313,14 +313,18 @@ fn req_auth_008_password_types_print_no_content() {
         .unwrap();
     let shown = PasswordBuffer::default()
         .read_with(&mut Cursor::new(&frame), |password| {
-            format!("{password:?} {password:#?}")
+            (format!("{password:?}"), format!("{password:#?}"))
         })
         .unwrap();
-    assert!(!shown.contains("canary"), "{shown}");
-    // A frame with trailing bytes fails without echoing what it held.
+    // Exact comparison: a leak as a byte list would hide from a substring test.
+    // `assert!` keeps the operands out of the failure message.
+    assert!(shown.0 == "Password([REDACTED])" && shown.1 == "Password([REDACTED])");
+    // A frame with trailing bytes fails with a payload-free error.
     frame.push(0);
     let error = PasswordBuffer::default()
         .read_request_with(&mut Cursor::new(&frame), |_| ())
         .unwrap_err();
-    assert!(!format!("{error:?} {error}").contains("canary"));
+    assert!(matches!(error, PasswordIoError::Wire(_)));
+    let shown = format!("{error:?}");
+    assert!(shown.len() < 40 && !shown.contains('['), "error debug grew");
 }

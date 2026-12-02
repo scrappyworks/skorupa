@@ -144,8 +144,10 @@ fn req_auth_008_pam_conversation_types_print_no_content() {
     let mut handler = handler(&policy);
     let _authentication = policy.begin_authentication().unwrap();
     let reply = handler.prompt_echo_off(c"prompt").unwrap();
-    assert_eq!(reply.as_bytes(), SECRET);
+    assert!(reply.as_bytes() == SECRET, "reply differs");
     // The only secret-bearing field a caller can format is the password view.
-    let shown = format!("{:?}", handler.password);
-    assert!(!shown.contains("synthetic"), "{shown}");
+    assert!(matches!(
+        format!("{:?}", handler.password).as_str(),
+        "Password([REDACTED])"
+    ));
 }
