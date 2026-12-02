@@ -445,7 +445,20 @@ impl State {
             time,
             |state, modifiers, symbols| {
                 let symbol = symbols.modified_sym();
-                let (filter, event) = state.shortcut(keycode, pressed, modifiers, symbol.raw());
+                // Shift reverses Alt+grave even when it changes the key's symbol.
+                let shortcut_symbol = if pressed
+                    && modifiers.alt
+                    && modifiers.shift
+                    && symbols
+                        .raw_syms()
+                        .first()
+                        .is_some_and(|sym| sym.raw() == keysyms::KEY_grave)
+                {
+                    keysyms::KEY_grave
+                } else {
+                    symbol.raw()
+                };
+                let (filter, event) = state.shortcut(keycode, pressed, modifiers, shortcut_symbol);
                 // Modifier prefixes (Alt/Super by themselves) and swallowed
                 // shortcuts don't count as interaction with the window.
                 if pressed && !symbol.is_modifier_key() && matches!(filter, FilterResult::Forward) {
@@ -494,9 +507,11 @@ impl State {
         }
 
         let action = match symbol {
-            keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab if modifiers.alt && !other_modifier => {
+            keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab | keysyms::KEY_grave
+                if modifiers.alt && !other_modifier =>
+            {
                 Some(Event::SwitcherStep {
-                    same_app: false,
+                    same_app: symbol == keysyms::KEY_grave,
                     reverse: modifiers.shift,
                 })
             }
