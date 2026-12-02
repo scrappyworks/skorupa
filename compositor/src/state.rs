@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use skorupa_compositor_core::frame_clock::FramePacer;
 use skorupa_compositor_core::layout::{Configure, Effect, Event, MAX_APP_ID_LEN};
+use skorupa_compositor_core::lock::Event as LockEvent;
 use smithay::backend::input::{InputTime, KeyState};
 use smithay::backend::renderer::utils::{
     RendererSurfaceStateUserData, on_commit_buffer_handler, with_renderer_surface_state,
@@ -128,6 +129,12 @@ pub(crate) fn configured_output(
 /// it. Remember only its dimensions for the next client commit.
 #[derive(Default)]
 struct CommittedBufferSize(Cell<Option<Size<i32, Buffer>>>);
+
+/// What a key binding asks for.
+enum Shortcut {
+    Layout(Event),
+    Lock,
+}
 
 pub(crate) struct Window {
     pub(crate) id: WindowId,
@@ -498,11 +505,15 @@ impl State {
         );
         // Forward the last modifier's release before confirming so the old
         // client gets the matching release and the new one sees cleared modifiers.
-        if let Some(action) = action {
-            if matches!(action, Event::WorkspaceIndex(_)) && self.layout.switcher_open() {
-                self.layout_event(Event::SwitcherCancel);
+        match action {
+            Some(Shortcut::Layout(action)) => {
+                if matches!(action, Event::WorkspaceIndex(_)) && self.layout.switcher_open() {
+                    self.layout_event(Event::SwitcherCancel);
+                }
+                self.layout_event(action);
             }
-            self.layout_event(action);
+            Some(Shortcut::Lock) => self.lock_event(LockEvent::LockRequested),
+            None => {}
         }
     }
 
@@ -514,7 +525,7 @@ impl State {
         pressed: bool,
         modifiers: &ModifiersState,
         symbol: u32,
-    ) -> (FilterResult<()>, Option<Event>) {
+    ) -> (FilterResult<()>, Option<Shortcut>) {
         let switcher = self.layout.switcher_open();
         let other_modifier = modifiers.ctrl
             || modifiers.logo
@@ -522,7 +533,7 @@ impl State {
             || modifiers.iso_level5_shift;
         if !pressed {
             let action = (switcher && !modifiers.alt && !modifiers.shift && !other_modifier)
-                .then_some(Event::SwitcherCommit);
+                .then_some(Shortcut::Layout(Event::SwitcherCommit));
             if let Some(held) = self
                 .shortcut_keys
                 .iter_mut()
@@ -534,29 +545,49 @@ impl State {
             return (FilterResult::Forward, action);
         }
 
+        let extra_modifier = modifiers.ctrl
+            || modifiers.alt
+            || modifiers.shift
+            || modifiers.iso_level3_shift
+            || modifiers.iso_level5_shift;
         let action = match symbol {
             keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab | keysyms::KEY_grave
                 if modifiers.alt && !other_modifier =>
             {
-                Some(Event::SwitcherStep {
+                Some(Shortcut::Layout(Event::SwitcherStep {
                     same_app: symbol == keysyms::KEY_grave,
                     reverse: modifiers.shift,
-                })
+                }))
             }
-            keysyms::KEY_Escape if switcher => Some(Event::SwitcherCancel),
+            keysyms::KEY_Escape if switcher => Some(Shortcut::Layout(Event::SwitcherCancel)),
             keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_space if switcher => {
-                Some(Event::SwitcherCommit)
+                Some(Shortcut::Layout(Event::SwitcherCommit))
+            }
+            // REQ-LOCK-004: Super+L, only where a session lock exists to honor it.
+            // Plain L, and L with other modifiers, stay with the client.
+            _ if self.session_lock.is_some()
+                && modifiers.logo
+                && !extra_modifier
+                && is_lock_key(keycode, symbol) =>
+            {
+                Some(Shortcut::Lock)
             }
             keysyms::KEY_1..=keysyms::KEY_9
                 if modifiers.logo && !modifiers.ctrl && !modifiers.alt && !modifiers.shift =>
             {
-                Some(Event::WorkspaceIndex((symbol - keysyms::KEY_1) as usize))
+                Some(Shortcut::Layout(Event::WorkspaceIndex(
+                    (symbol - keysyms::KEY_1) as usize,
+                )))
             }
             _ => None,
         };
         let Some(action) = action else {
             return (FilterResult::Forward, None);
         };
+        // A lock fences the input and clears the held keys, so it needs no slot.
+        if matches!(action, Shortcut::Lock) {
+            return (FilterResult::Intercept(()), Some(action));
+        }
         // The default keymap fits in the fixed set. If a custom keymap makes
         // more slots necessary, leave that key untouched rather than suppress
         // a press whose release could then reach a client.
@@ -944,11 +975,41 @@ impl OutputHandler for State {}
 // there is no pointer yet.
 impl PointerConstraintsHandler for State {}
 
+/// REQ-LOCK-004: whether a key is the L of Super+L. The active symbol decides
+/// in a layout with Latin letters. In a layout without them, where the symbol
+/// can never be `l`, the physical L position decides, so a second layout
+/// cannot hide the shortcut.
+fn is_lock_key(keycode: u32, symbol: u32) -> bool {
+    /// The XKB keycode of the physical L key (evdev 38 plus the XKB offset).
+    const XKB_PHYSICAL_L: u32 = 46;
+    const LAST_ASCII: u32 = 0x7f;
+    matches!(symbol, keysyms::KEY_l | keysyms::KEY_L)
+        || (keycode == XKB_PHYSICAL_L && symbol > LAST_ASCII)
+}
+
 #[cfg(test)]
 mod tests {
     use smithay::reexports::wayland_server::Display;
 
     use super::*;
+
+    /// REQ-LOCK-004: Super+L locks in a Latin layout by symbol and in a layout
+    /// without Latin letters by the physical key, so no layout hides the shortcut.
+    #[test]
+    fn req_lock_004_the_lock_key_follows_the_symbol_or_the_physical_l_key() {
+        const XKB_L: u32 = 46;
+        const XKB_A: u32 = 38;
+        assert!(is_lock_key(XKB_L, keysyms::KEY_l));
+        assert!(
+            is_lock_key(XKB_A, keysyms::KEY_L),
+            "Dvorak-like: symbol wins"
+        );
+        // Russian layout: the physical L key gives Cyrillic de (U+0434).
+        assert!(is_lock_key(XKB_L, 0x0100_0434));
+        // A Latin symbol on the physical L key is another letter: not the shortcut.
+        assert!(!is_lock_key(XKB_L, keysyms::KEY_n));
+        assert!(!is_lock_key(XKB_A, 0x0100_0444));
+    }
 
     /// The keycodes the key tests press, on the pinned keymap. Also the target
     /// of the child process below.
