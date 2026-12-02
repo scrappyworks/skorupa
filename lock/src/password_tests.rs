@@ -302,3 +302,25 @@ fn req_auth_003_deadline_reader_preserves_socket_settings() {
     assert_eq!(receiver.read_timeout().unwrap(), None);
     assert_eq!(buffer.0, [0; MAX_FRAME_LEN]);
 }
+
+#[test]
+fn req_auth_008_password_types_print_no_content() {
+    const CANARY: &[u8] = b"canary-\xff-password";
+    assert!(!implements_debug!(PasswordBuffer));
+    let mut frame = Vec::new();
+    PasswordBuffer::default()
+        .write_to(&mut frame, &Password::new(CANARY).unwrap())
+        .unwrap();
+    let shown = PasswordBuffer::default()
+        .read_with(&mut Cursor::new(&frame), |password| {
+            format!("{password:?} {password:#?}")
+        })
+        .unwrap();
+    assert!(!shown.contains("canary"), "{shown}");
+    // A frame with trailing bytes fails without echoing what it held.
+    frame.push(0);
+    let error = PasswordBuffer::default()
+        .read_request_with(&mut Cursor::new(&frame), |_| ())
+        .unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("canary"));
+}

@@ -133,3 +133,19 @@ fn req_auth_005_an_other_stack_in_the_directory_refuses_every_service() {
     assert!(!missing);
     assert!(!shadowed);
 }
+
+#[test]
+fn req_auth_008_pam_conversation_types_print_no_content() {
+    // The handler holds the password and the transaction holds the handler.
+    assert!(!implements_debug!(Handler<'static>));
+    assert!(!implements_debug!(super::Started<'static>));
+    assert!(!implements_debug!(Conversation));
+    let policy = Conversation::default();
+    let mut handler = handler(&policy);
+    let _authentication = policy.begin_authentication().unwrap();
+    let reply = handler.prompt_echo_off(c"prompt").unwrap();
+    assert_eq!(reply.as_bytes(), SECRET);
+    // The only secret-bearing field a caller can format is the password view.
+    let shown = format!("{:?}", handler.password);
+    assert!(!shown.contains("synthetic"), "{shown}");
+}
