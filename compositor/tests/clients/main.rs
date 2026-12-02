@@ -2177,6 +2177,60 @@ fn req_lock_005_input_after_the_deadline_finds_the_session_locked() {
     );
 }
 
+/// REQ-LOCK-004: Super+L is a lock source. Its keys, and every key after it,
+/// stay away from the client; plain L does not lock.
+#[test]
+fn req_lock_004_the_lock_shortcut_locks_and_is_not_forwarded() {
+    const SUPER: u32 = 133;
+    const L: u32 = 46;
+    let (mut fixture, _peer) = idle_fixture();
+    let mut client = fixture.connect();
+    let _window = fixture.map(&mut client, RED);
+    let now = lock_clocks(fixture.now);
+    fixture.compositor.key_at(L, true, now);
+    fixture.compositor.key_at(L, false, now);
+    assert!(unlocked(&fixture), "L alone is not the shortcut");
+    for (key, pressed) in [(SUPER, true), (L, true), (L, false), (SUPER, false)] {
+        fixture.compositor.key_at(key, pressed, now);
+    }
+    assert!(!unlocked(&fixture));
+    for pressed in [true, false] {
+        fixture.compositor.key_at(30, pressed, now);
+    }
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.compositor.session_phase(), Some(Phase::Locked));
+    client.read();
+    let sent = client.data.keys.iter().filter_map(|key| match key {
+        Key::Press { key, pressed, .. } => Some((*key, *pressed)),
+        _ => None,
+    });
+    // Plain L (press, release) and the bare Super press: no Super+L, no later key.
+    assert_eq!(
+        sent.collect::<Vec<_>>(),
+        [(L - 8, true), (L - 8, false), (SUPER - 8, true)]
+    );
+}
+
+/// REQ-LOCK-004: without a session lock to honor it, Super+L is the client's.
+#[test]
+fn req_lock_004_the_chord_is_not_claimed_without_a_session_lock() {
+    let mut fixture = Fixture::new(config());
+    let mut client = fixture.connect();
+    let _window = fixture.map(&mut client, RED);
+    for (key, pressed) in [(133, true), (46, true), (46, false), (133, false)] {
+        fixture
+            .compositor
+            .key_at(key, pressed, lock_clocks(fixture.now));
+    }
+    fixture.sync(&mut client);
+    let presses = client
+        .data
+        .keys
+        .iter()
+        .filter(|key| matches!(key, Key::Press { .. }));
+    assert_eq!(presses.count(), 4);
+}
+
 /// REQ-LOCK-006: an idle inhibitor holds the timer only while its surface is
 /// visible. Hiding the window or destroying the inhibitor lets the timer run.
 #[test]

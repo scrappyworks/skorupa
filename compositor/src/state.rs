@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use skorupa_compositor_core::frame_clock::FramePacer;
 use skorupa_compositor_core::layout::{Configure, Effect, Event, MAX_APP_ID_LEN};
+use skorupa_compositor_core::lock::Event as LockEvent;
 use smithay::backend::input::{InputTime, KeyState};
 use smithay::backend::renderer::utils::{
     RendererSurfaceStateUserData, on_commit_buffer_handler, with_renderer_surface_state,
@@ -122,6 +123,12 @@ pub(crate) fn configured_output(
 /// it. Remember only its dimensions for the next client commit.
 #[derive(Default)]
 struct CommittedBufferSize(Cell<Option<Size<i32, Buffer>>>);
+
+/// What a key binding asks for.
+enum Shortcut {
+    Layout(Event),
+    Lock,
+}
 
 pub(crate) struct Window {
     pub(crate) id: WindowId,
@@ -476,11 +483,15 @@ impl State {
         );
         // Forward the last modifier's release before confirming so the old
         // client gets the matching release and the new one sees cleared modifiers.
-        if let Some(action) = action {
-            if matches!(action, Event::WorkspaceIndex(_)) && self.layout.switcher_open() {
-                self.layout_event(Event::SwitcherCancel);
+        match action {
+            Some(Shortcut::Layout(action)) => {
+                if matches!(action, Event::WorkspaceIndex(_)) && self.layout.switcher_open() {
+                    self.layout_event(Event::SwitcherCancel);
+                }
+                self.layout_event(action);
             }
-            self.layout_event(action);
+            Some(Shortcut::Lock) => self.lock_event(LockEvent::LockRequested),
+            None => {}
         }
     }
 
@@ -492,7 +503,7 @@ impl State {
         pressed: bool,
         modifiers: &ModifiersState,
         symbol: u32,
-    ) -> (FilterResult<()>, Option<Event>) {
+    ) -> (FilterResult<()>, Option<Shortcut>) {
         let switcher = self.layout.switcher_open();
         let other_modifier = modifiers.ctrl
             || modifiers.logo
@@ -500,7 +511,7 @@ impl State {
             || modifiers.iso_level5_shift;
         if !pressed {
             let action = (switcher && !modifiers.alt && !modifiers.shift && !other_modifier)
-                .then_some(Event::SwitcherCommit);
+                .then_some(Shortcut::Layout(Event::SwitcherCommit));
             if let Some(held) = self
                 .shortcut_keys
                 .iter_mut()
@@ -512,29 +523,47 @@ impl State {
             return (FilterResult::Forward, action);
         }
 
+        let extra_modifier = modifiers.ctrl
+            || modifiers.alt
+            || modifiers.shift
+            || modifiers.iso_level3_shift
+            || modifiers.iso_level5_shift;
         let action = match symbol {
             keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab | keysyms::KEY_grave
                 if modifiers.alt && !other_modifier =>
             {
-                Some(Event::SwitcherStep {
+                Some(Shortcut::Layout(Event::SwitcherStep {
                     same_app: symbol == keysyms::KEY_grave,
                     reverse: modifiers.shift,
-                })
+                }))
             }
-            keysyms::KEY_Escape if switcher => Some(Event::SwitcherCancel),
+            keysyms::KEY_Escape if switcher => Some(Shortcut::Layout(Event::SwitcherCancel)),
             keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_space if switcher => {
-                Some(Event::SwitcherCommit)
+                Some(Shortcut::Layout(Event::SwitcherCommit))
+            }
+            // REQ-LOCK-004: Super+L, only where a session lock exists to honor it.
+            // Plain L, and L with other modifiers, stay with the client.
+            keysyms::KEY_l | keysyms::KEY_L
+                if self.session_lock.is_some() && modifiers.logo && !extra_modifier =>
+            {
+                Some(Shortcut::Lock)
             }
             keysyms::KEY_1..=keysyms::KEY_9
                 if modifiers.logo && !modifiers.ctrl && !modifiers.alt && !modifiers.shift =>
             {
-                Some(Event::WorkspaceIndex((symbol - keysyms::KEY_1) as usize))
+                Some(Shortcut::Layout(Event::WorkspaceIndex(
+                    (symbol - keysyms::KEY_1) as usize,
+                )))
             }
             _ => None,
         };
         let Some(action) = action else {
             return (FilterResult::Forward, None);
         };
+        // A lock fences the input and clears the held keys, so it needs no slot.
+        if matches!(action, Shortcut::Lock) {
+            return (FilterResult::Intercept(()), Some(action));
+        }
         // The default keymap fits in the fixed set. If a custom keymap makes
         // more slots necessary, leave that key untouched rather than suppress
         // a press whose release could then reach a client.
