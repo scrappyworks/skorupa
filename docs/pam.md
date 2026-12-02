@@ -20,6 +20,9 @@ whose `ConversationHandler` the COSMIC locker uses for the same
 | `pam_end` status only discarded in `Drop` | `cb88b6a` (`Context::end`) |
 | `PAM_USER` only through lossy UTF-8 | `5fc6c00` (`Context::user_bytes`) |
 | `bitflags/serde` always on, against REQ-DEP-004 | `3f25a26` |
+| Teardown frees whatever `PAM_CONV` points to, which a module may replace; `pam_end` gets `PAM_SUCCESS` after a lookup; a failed `pam_start` leaks the handler | `5f1fb03` |
+| Invalid `pam_converse` arguments bypass `conversation_failed` | `d0c53fb` |
+| Binary replies and the size table panic on allocation failure | `913fe61` |
 
 ## Ownership under `pam_conv(3)`
 

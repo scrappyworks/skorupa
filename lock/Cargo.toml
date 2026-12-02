@@ -12,7 +12,7 @@ publish.workspace = true
 skorupa-protocol = { path = "../protocol" }
 # Safe Linux-PAM client. The fork adds reply wiping, a failure callback,
 # explicit `pam_end` and exact `PAM_USER`; see docs/pam.md.
-pam-client2 = { git = "https://github.com/scrappyworks/rust-pam-client", rev = "3f25a26feb5c8a62b1ca672c7c4acc7ebc7fccc9", default-features = false }
+pam-client2 = { git = "https://github.com/scrappyworks/rust-pam-client", rev = "913fe61e59fb722cdadd0b4a9b75816d0d964c20", default-features = false }
 # Safe access to an absolute kernel timer and per-call nonblocking socket I/O.
 rustix = { version = "1.1.6", default-features = false, features = ["event", "net", "process", "std", "time"] }
 # Volatile zeroing without first-party unsafe code or an allocator feature.
