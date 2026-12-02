@@ -1,8 +1,8 @@
-use std::io::{self, IoSliceMut};
+use std::io::{self, IoSliceMut, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::net::{
@@ -15,6 +15,15 @@ use rustix::time::{
 use skorupa_protocol::{
     Challenge, DecodeError, MAX_FRAME_LEN, Message, PREFIX_LEN, decode, frame_len,
 };
+
+use super::{Challenges, judge};
+
+/// Per attempt: credential read and `pwcheck`, inside the compositor's 30 s.
+pub const ATTEMPT_LIMIT: Duration = Duration::from_secs(25);
+/// A compositor that takes no verdict in this time loses `authd`.
+const SEND_LIMIT: Duration = Duration::from_secs(5);
+/// Time for the rest of a frame after its first bytes.
+const FRAME_LIMIT: Duration = Duration::from_secs(5);
 
 /// Why `authd` stopped. Every one of them ends the process, which closes the
 /// compositor connection (REQ-AUTH-003, REQ-AUTH-017).
@@ -57,6 +66,40 @@ pub fn adopt(fd: OwnedFd) -> Result<UnixStream, NotAConnection> {
     (stream_type && !listening && stream.peer_addr().is_ok())
         .then_some(stream)
         .ok_or(NotAConnection)
+}
+
+/// Serves one compositor connection until it closes: each challenge arrives
+/// with the one descriptor of its credential channel (REQ-AUTH-018). `Ok`
+/// means the compositor closed the connection between frames.
+///
+/// # Errors
+/// Returns the first connection or protocol failure; the caller must exit.
+pub fn serve(
+    compositor: &UnixStream,
+    mut pwcheck: impl FnMut(Instant) -> io::Result<UnixStream>,
+    limit: Duration,
+) -> Result<(), ServeError> {
+    compositor.set_nonblocking(false)?;
+    compositor.set_write_timeout(Some(SEND_LIMIT))?;
+    let mut challenges = Challenges::default();
+    while let Some((challenge, credential)) = receive_challenge(compositor, FRAME_LIMIT)? {
+        if !challenges.admit(challenge, credential) {
+            continue;
+        }
+        let deadline = Instant::now() + limit;
+        let Some(verdict) = judge(&mut challenges, || pwcheck(deadline), deadline) else {
+            continue;
+        };
+        let mut bytes = [0; MAX_FRAME_LEN];
+        let len = Message::Verdict(verdict)
+            .encode(&mut bytes)
+            .map_err(|_| ServeError::Protocol)?;
+        let mut channel = compositor;
+        if channel.write(&bytes[..len])? != len {
+            return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+        }
+    }
+    Ok(())
 }
 
 /// The next challenge with the one descriptor sent with it, a connected
