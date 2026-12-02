@@ -221,6 +221,8 @@
         '';
     in
     {
+      nixosModules.pwcheck = ./lock/nixos/pwcheck.nix;
+
       packages.${system} = {
         default = package main;
         compositor = package compositor;
@@ -240,6 +242,11 @@
         vm-pam-oracle = import ./tests/vm/pam-oracle.nix { inherit pkgs; };
 
         vm-pwcheck = import ./tests/vm/pam-oracle.nix {
+          inherit pkgs;
+          worker = pwcheck;
+        };
+
+        vm-pwcheck-socket = import ./tests/vm/pwcheck-socket.nix {
           inherit pkgs;
           worker = pwcheck;
         };
