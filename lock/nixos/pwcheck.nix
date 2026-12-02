@@ -39,6 +39,12 @@ in
         assertion = cfg.service != "other";
         message = "skorupa-pwcheck must use a named PAM service.";
       }
+      {
+        # pwcheck never reads /etc/pam.d, so rules declared there for this
+        # service would be ignored without a word (REQ-AUTH-005).
+        assertion = !(config.security.pam.services ? ${cfg.service});
+        message = "security.pam.services.${cfg.service} has no effect on skorupa-pwcheck; move its rules to services.skorupa-pwcheck.stack.";
+      }
     ];
     # pwcheck reads only this directory, which has no `other` fallback.
     environment.etc."skorupa/pam.d/${cfg.service}".text = cfg.stack;
@@ -56,7 +62,7 @@ in
     };
 
     systemd.services."skorupa-pwcheck@".serviceConfig = {
-      ExecStart = "${lib.getExe cfg.package} ${cfg.service} ${cfg.user}";
+      ExecStart = "${cfg.package}/bin/skorupa-pwcheck ${cfg.service} ${cfg.user}";
       User = "root";
       StandardInput = "socket";
       StandardOutput = "null";
