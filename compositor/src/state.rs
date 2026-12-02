@@ -934,20 +934,43 @@ mod tests {
 
     use super::*;
 
+    /// The keycodes the key tests press, on the pinned keymap. Also the target
+    /// of the child process below.
+    #[test]
+    fn req_input_007_left_shift_and_left_alt_keycodes() -> Result<(), Box<dyn Error>> {
+        let display = Display::<State>::new()?;
+        let config = Config {
+            pin_keymap: true,
+            ..Config::default()
+        };
+        let mut state = State::new(&display.handle(), config)?;
+        let keyboard = state.seat.get_keyboard().ok_or("missing keyboard")?;
+        let now = Duration::from_secs(1);
+        state.key(50, true, now);
+        state.key(64, true, now);
+        assert!(keyboard.modifier_state().shift && keyboard.modifier_state().alt);
+        Ok(())
+    }
+
     /// REQ-INPUT-007: the pinned keymap holds under a hostile environment.
     /// The child process runs the key test with a layout and options that
     /// would move the keys it presses.
     #[test]
     fn req_input_007_pinned_keymap_ignores_the_xkb_environment() {
-        let test = "state::tests::req_lock_003_clears_held_keys_and_skips_keys_while_fenced";
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let test = "state::tests::req_input_007_left_shift_and_left_alt_keycodes";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test])
-            .env("XKB_DEFAULT_LAYOUT", "dvorak")
+            .env("XKB_DEFAULT_LAYOUT", "us")
             .env("XKB_DEFAULT_VARIANT", "dvorak")
-            .env("XKB_DEFAULT_OPTIONS", "altwin:swap_alt_win,caps:swapescape")
-            .status()
+            .env(
+                "XKB_DEFAULT_OPTIONS",
+                "altwin:swap_lalt_lwin,shift:both_capslock",
+            )
+            .output()
             .unwrap();
-        assert!(status.success());
+        // `--exact` with a stale name runs nothing and still exits cleanly.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"));
     }
 
     #[test]
