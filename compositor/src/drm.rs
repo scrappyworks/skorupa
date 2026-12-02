@@ -629,10 +629,17 @@ impl Devices {
         handle.insert_source(
             LibinputInputBackend::new(input.clone()),
             move |event, (), compositor| {
-                if let InputEvent::Keyboard { event } = event
-                    && let Some(pressed) = seat_key_transition(event.state(), event.count())
-                {
-                    compositor.key_at(event.key_code().raw(), pressed, read_lock_clocks());
+                match event {
+                    InputEvent::Keyboard { event } => {
+                        if let Some(pressed) = seat_key_transition(event.state(), event.count()) {
+                            compositor.state.seat_key();
+                            compositor.key_at(event.key_code().raw(), pressed, read_lock_clocks());
+                        }
+                    }
+                    // REQ-LOCK-023: libinput serves a device attached at any
+                    // time through this one source, in every lock phase.
+                    InputEvent::DeviceAdded { .. } => compositor.state.device_added(),
+                    _ => {}
                 }
             },
         )?;

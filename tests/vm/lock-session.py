@@ -1,4 +1,4 @@
-"""REQ-LOCK-002/003/005/011/014/019 and REQ-AUTH-001/002/003/017 on the guest KMS seat."""
+"""REQ-LOCK-002/003/005/011/014/019/023 and REQ-AUTH-001/002/003/017 on the guest KMS seat."""
 
 from datetime import timedelta
 
@@ -65,6 +65,17 @@ with subtest("startup holds input and presents only the cover"):
     verify_frame("startup-covered", covered=True)
     machine.fail(f"test -e {control}/challenge-1")
     machine.send_key("a")
+
+with subtest("a keyboard attached while locked is served by the compositor"):
+    signal("hotplug")
+    machine.send_monitor_command("device_add virtio-keyboard-pci,id=late-keyboard")
+    wait_marker("hotplug-seen-locked")
+    # Only the new keyboard types: QMP addresses it by its id. A leak to the
+    # client would show up in its input file as "c" before the later "b".
+    for down in (True, False):
+        event = {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "c"}}}
+        machine.qmp_client.send("input-send-event", {"device": "late-keyboard", "events": [event]})
+    wait_marker("hotplug-key-seen-locked")
 
 with subtest("stale grant and current denial keep startup locked"):
     signal("bridge-awake")

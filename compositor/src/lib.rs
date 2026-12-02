@@ -97,6 +97,19 @@ impl Compositor {
         setup
     }
 
+    /// How many input devices libinput has announced, counting those present
+    /// at the start. A test fixture reads it to see a device attached while locked.
+    #[must_use]
+    pub fn input_devices_added(&self) -> u32 {
+        self.state.input_devices_added
+    }
+
+    /// How many key transitions libinput has delivered to the seat.
+    #[must_use]
+    pub fn seat_keys(&self) -> u64 {
+        self.state.seat_keys
+    }
+
     /// The phase of the session lock, when enabled.
     #[must_use]
     pub fn session_phase(&self) -> Option<lock::Phase> {
