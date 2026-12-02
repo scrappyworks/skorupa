@@ -47,13 +47,19 @@ pkgs.testers.runNixOSTest {
 
     with subtest("wrong password keeps the session locked"):
         machine.wait_for_file(f"{control}/challenge-1")
-        machine.succeed("skorupa-vm-credential send wrong")
+        machine.succeed("skorupa-vm-credential send wrong 1")
         machine.wait_for_file(f"{control}/verdict-1-denied")
         machine.succeed(f"test ! -e {control}/phase-2-unlocked")
 
-    with subtest("correct password on the next attempt unlocks"):
+    with subtest("a credential for a retired attempt reaches nothing"):
         machine.wait_for_file(f"{control}/challenge-2")
-        machine.succeed("skorupa-vm-credential send correct")
+        machine.fail("skorupa-vm-credential send correct 1")
+        machine.succeed(f"test ! -e {control}/credential-1.sock")
+        machine.succeed(f"test ! -e {control}/verdict-2-granted")
+        machine.succeed(f"test ! -e {control}/phase-2-unlocked")
+
+    with subtest("correct password on the next attempt unlocks"):
+        machine.succeed("skorupa-vm-credential send correct 2")
         machine.wait_for_file(f"{control}/verdict-2-granted")
         machine.wait_for_file(f"{control}/phase-2-unlocked")
 
@@ -62,7 +68,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"touch {control}/lock-1")
         machine.wait_for_file(f"{control}/phase-3-locked")
         machine.wait_for_file(f"{control}/challenge-3")
-        machine.succeed("skorupa-vm-credential send correct")
+        machine.succeed("skorupa-vm-credential send correct 3")
         machine.wait_for_file(f"{control}/verdict-3-denied")
         # The denial must come from the account check, not a worker failure.
         machine.wait_until_succeeds("journalctl --no-pager -g 'account alice has expired'", timeout=10)
@@ -72,14 +78,14 @@ pkgs.testers.runNixOSTest {
         machine.succeed("chage -E -1 alice")
         machine.succeed("systemctl stop skorupa-pwcheck.socket")
         machine.wait_for_file(f"{control}/challenge-4")
-        machine.succeed("skorupa-vm-credential send correct")
+        machine.succeed("skorupa-vm-credential send correct 4")
         machine.wait_for_file(f"{control}/verdict-4-denied")
         machine.succeed(f"test ! -e {control}/phase-4-unlocked")
 
     with subtest("the restored account unlocks on the next attempt"):
         machine.succeed("systemctl start skorupa-pwcheck.socket")
         machine.wait_for_file(f"{control}/challenge-5")
-        machine.succeed("skorupa-vm-credential send correct")
+        machine.succeed("skorupa-vm-credential send correct 5")
         machine.wait_for_file(f"{control}/verdict-5-granted")
         machine.wait_for_file(f"{control}/phase-4-unlocked")
   '';
