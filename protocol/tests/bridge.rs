@@ -1,7 +1,8 @@
 //! Checks the bridge channel through its public API. All bytes are synthetic.
 
 use skorupa_protocol::DecodeError;
-use skorupa_protocol::bridge::{Error, MAX_FRAME_LEN, Report};
+use skorupa_protocol::bridge::{Error, HoldToken, MAX_FRAME_LEN, Order, Report, frame_len};
+use skorupa_protocol::{CompositorInstance, LockEpoch};
 
 /// Every byte differs, so a codec that drops or swaps any of them is caught.
 const NONCE: u64 = 0x0807_0605_0403_0201;
@@ -59,7 +60,7 @@ fn req_proto_013_bridge_refuses_other_versions_kinds_and_payload_sizes() {
             Err(Error::UnsupportedVersion(version))
         );
     }
-    for kind in (0..=u8::MAX).filter(|k| ![16, 17, 19].contains(k)) {
+    for kind in (0..=u8::MAX).filter(|k| ![16, 17, 18, 19].contains(k)) {
         let mut bytes = REPORTS[0].1.to_vec();
         bytes[5] = kind;
         assert_eq!(Report::decode(&bytes), Err(Error::UnknownKind(kind)));
@@ -70,4 +71,80 @@ fn req_proto_013_bridge_refuses_other_versions_kinds_and_payload_sizes() {
     let mut short = REPORTS[0].1.to_vec();
     short[5] = 17;
     assert_eq!(Report::decode(&short), Err(Error::BadPayload(17)));
+}
+
+const TOKEN: HoldToken = HoldToken {
+    instance: CompositorInstance(*b"ABCDEFGHIJKLMNOP"),
+    generation: 0x1817_1615_1413_1211,
+};
+const TOKEN_BYTES: [u8; 24] = *b"ABCDEFGHIJKLMNOP\x11\x12\x13\x14\x15\x16\x17\x18";
+
+#[test]
+fn req_proto_012_sleep_over_and_orders_have_a_fixed_layout() {
+    let over = [&b"\x1a\0\0\0\x01\x12"[..], &TOKEN_BYTES].concat();
+    assert_eq!(
+        Report::decode(&over),
+        Ok((Report::SleepOver { token: TOKEN }, 30))
+    );
+    let mut out = [0; MAX_FRAME_LEN];
+    assert_eq!(Report::SleepOver { token: TOKEN }.encode(&mut out), Ok(30));
+    assert_eq!(out[..30], over[..]);
+    for short in 0..30 {
+        let mut small = vec![0xaa; short];
+        assert_eq!(
+            Report::SleepOver { token: TOKEN }.encode(&mut small),
+            Err(Error::BufferTooSmall(30))
+        );
+        assert!(small.iter().all(|&b| b == 0xaa));
+    }
+    let orders = [
+        (
+            Order::OfferSleepHold(TOKEN),
+            [&b"\x1a\0\0\0\x01\x20"[..], &TOKEN_BYTES].concat(),
+        ),
+        (
+            Order::ReleaseSleepInhibitor {
+                nonce: NONCE,
+                token: TOKEN,
+            },
+            [
+                &b"\x22\0\0\0\x01\x21\x01\x02\x03\x04\x05\x06\x07\x08"[..],
+                &TOKEN_BYTES,
+            ]
+            .concat(),
+        ),
+        (
+            Order::LockAcknowledged {
+                epoch: LockEpoch(NONCE),
+            },
+            b"\x0a\0\0\0\x01\x22\x01\x02\x03\x04\x05\x06\x07\x08".to_vec(),
+        ),
+    ];
+    for (order, golden) in orders {
+        let mut out = [0; MAX_FRAME_LEN];
+        assert_eq!(order.encode(&mut out), Ok(golden.len()));
+        assert_eq!(out[..golden.len()], golden[..]);
+        assert_eq!(Order::decode(&golden), Ok((order, golden.len())));
+        assert_eq!(Report::decode(&golden), Err(Error::UnknownKind(golden[5])));
+        assert!(skorupa_protocol::decode(&golden).is_err());
+    }
+}
+
+#[test]
+fn req_proto_009_bridge_length_is_checked_on_the_prefix() {
+    assert_eq!(frame_len(60_u32.to_le_bytes()), Ok(MAX_FRAME_LEN));
+    for declared in [0, 1, 61, u32::MAX] {
+        let error = Err(Error::BadLength(declared));
+        assert_eq!(frame_len(declared.to_le_bytes()), error);
+    }
+}
+
+#[test]
+fn req_proto_014_bridge_short_buffer_stays_untouched() {
+    let mut out = [0x73; MAX_FRAME_LEN];
+    for available in 0..REPORTS[1].1.len() {
+        let error = Err(Error::BufferTooSmall(REPORTS[1].1.len()));
+        assert_eq!(REPORTS[1].0.encode(&mut out[..available]), error);
+        assert_eq!(out, [0x73; MAX_FRAME_LEN]);
+    }
 }

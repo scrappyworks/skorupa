@@ -3,15 +3,24 @@
 //! The header is the common one (version 1, then a kind). Report kinds start
 //! at 16, so the control decoder refuses every bridge frame and none can be
 //! read as a [`crate::Verdict`]. A report is a hint, never a grant: the
-//! compositor decides what to do with it (REQ-AUTH-011).
+//! compositor decides what to do with it (REQ-AUTH-011). Order kinds start at 32.
 
 use crate::wire::{Reader, Writer};
-use crate::{HEADER_LEN, PREFIX_LEN, VERSION};
+use crate::{CompositorInstance, HEADER_LEN, LockEpoch, PREFIX_LEN, VERSION};
 
 /// Largest frame in bytes, prefix included.
 pub const MAX_FRAME_LEN: usize = 64;
 const MAX_BODY: usize = MAX_FRAME_LEN - PREFIX_LEN;
 const MIN_BODY: usize = HEADER_LEN - PREFIX_LEN;
+
+/// One sleep hold of one compositor instance, echoed back by the bridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HoldToken {
+    /// The compositor that offered the hold.
+    pub instance: CompositorInstance,
+    /// Which hold of that compositor.
+    pub generation: u64,
+}
 
 /// What the bridge tells the compositor. None of it unlocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -23,8 +32,33 @@ pub enum Report {
         /// Echoed when the compositor releases the inhibitor.
         nonce: u64,
     },
+    /// The delay inhibitor is held again and logind is not preparing. Wire kind 18.
+    SleepOver {
+        /// The hold being ended.
+        token: HoldToken,
+    },
     /// logind `Unlock`. The compositor ignores it. Wire kind 19.
     LogindUnlock,
+}
+
+/// What the compositor tells the bridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Order {
+    /// Answer with [`Report::SleepOver`] for this hold. Wire kind 32.
+    OfferSleepHold(HoldToken),
+    /// The lock is in force: drop the delay inhibitor of this request. Wire kind 33.
+    ReleaseSleepInhibitor {
+        /// Nonce of the [`Report::PrepareForSleep`].
+        nonce: u64,
+        /// The hold of the sleep.
+        token: HoldToken,
+    },
+    /// The lock of this epoch is on screen. Wire kind 34, reserved for telling
+    /// logind the session is locked; the bridge decodes and ignores it for now.
+    LockAcknowledged {
+        /// The acknowledged lock.
+        epoch: LockEpoch,
+    },
 }
 
 /// Why a bridge frame was not encoded or decoded. No variant carries payload bytes.
@@ -42,6 +76,20 @@ pub enum Error {
     UnknownKind(u8),
     /// The payload does not have the size of its kind.
     BadPayload(u8),
+}
+
+impl HoldToken {
+    fn write(&self, out: &mut Writer<'_>) -> Option<()> {
+        out.put(&self.instance.0)?;
+        out.put(&self.generation.to_le_bytes())
+    }
+
+    fn read(input: &mut Reader<'_>) -> Option<Self> {
+        Some(Self {
+            instance: CompositorInstance(input.array()?),
+            generation: input.u64()?,
+        })
+    }
 }
 
 fn encode_frame(
@@ -101,6 +149,7 @@ impl Report {
             Self::PrepareForSleep { nonce } => {
                 encode_frame(out, 17, 8, |w| w.put(&nonce.to_le_bytes()))
             }
+            Self::SleepOver { token } => encode_frame(out, 18, 24, |w| token.write(w)),
             Self::LogindUnlock => encode_frame(out, 19, 0, |_| Some(())),
         }
     }
@@ -115,11 +164,56 @@ impl Report {
         let report = match kind {
             16 => Some(Self::LockRequested),
             17 => body.u64().map(|nonce| Self::PrepareForSleep { nonce }),
+            18 => HoldToken::read(&mut body).map(|token| Self::SleepOver { token }),
             19 => Some(Self::LogindUnlock),
             found => return Err(Error::UnknownKind(found)),
         };
         match report {
             Some(report) if body.remaining() == 0 => Ok((report, used)),
+            _ => Err(Error::BadPayload(kind)),
+        }
+    }
+}
+
+impl Order {
+    /// Writes the frame to the start of `out`, leaving it untouched if it does not fit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::BufferTooSmall`] if `out` is shorter than the frame.
+    pub fn encode(&self, out: &mut [u8]) -> Result<usize, Error> {
+        match self {
+            Self::OfferSleepHold(token) => encode_frame(out, 32, 24, |w| token.write(w)),
+            Self::ReleaseSleepInhibitor { nonce, token } => encode_frame(out, 33, 32, |w| {
+                w.put(&nonce.to_le_bytes())?;
+                token.write(w)
+            }),
+            Self::LockAcknowledged { epoch } => {
+                encode_frame(out, 34, 8, |w| w.put(&epoch.0.to_le_bytes()))
+            }
+        }
+    }
+
+    /// Decodes the frame at the start of `input`; returns the order and the frame length.
+    ///
+    /// # Errors
+    ///
+    /// Any [`Error`] other than [`Error::Truncated`] means the peer broke the protocol.
+    pub fn decode(input: &[u8]) -> Result<(Self, usize), Error> {
+        let (kind, mut body, used) = decode_frame(input)?;
+        let order = match kind {
+            32 => HoldToken::read(&mut body).map(Self::OfferSleepHold),
+            33 => body
+                .u64()
+                .zip(HoldToken::read(&mut body))
+                .map(|(nonce, token)| Self::ReleaseSleepInhibitor { nonce, token }),
+            34 => body.u64().map(|epoch| Self::LockAcknowledged {
+                epoch: LockEpoch(epoch),
+            }),
+            found => return Err(Error::UnknownKind(found)),
+        };
+        match order {
+            Some(order) if body.remaining() == 0 => Ok((order, used)),
             _ => Err(Error::BadPayload(kind)),
         }
     }
