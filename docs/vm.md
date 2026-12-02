@@ -117,8 +117,9 @@ explicit `skorupa-lock` stack. Until `lock/ui` exists, a guest helper
 writes the frame to a per-attempt connection on `credential.sock`. A wrong
 password yields a denied verdict and the session stays locked; the correct
 password on the next attempt yields a granted verdict and `Unlocked`. After a
-relock, the correct password for an expired account is denied, and unlocks
-again once the expiry is lifted.
+relock, the correct password for an expired account is denied. With the
+expiry lifted but the `pwcheck` socket stopped, it is still denied; it unlocks
+once the socket is back.
 
 ## Session lock
 
