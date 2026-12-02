@@ -67,6 +67,7 @@
     clippy::string_slice
 )]
 
+pub mod bridge;
 mod frame;
 pub mod password;
 mod verdict;
