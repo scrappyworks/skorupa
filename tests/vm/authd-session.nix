@@ -1,0 +1,107 @@
+# Lock to unlock through the real compositor lock, authd logic, pwcheck and
+# Linux-PAM (REQ-AUTH-001, REQ-AUTH-003, REQ-AUTH-005). A guest helper stands
+# in for `lock/ui` on the credential channel.
+{ pkgs, compositor, authd, worker }:
+
+let
+  control = "/run/skorupa-lock-vm";
+  credential = pkgs.writeShellScriptBin "skorupa-vm-credential" ''
+    exec ${pkgs.python3}/bin/python ${./authd-credential.py} ${control} "$@"
+  '';
+in
+pkgs.testers.runNixOSTest {
+  name = "skorupa-authd-session";
+  globalTimeout = 300;
+
+  nodes.machine = { pkgs, ... }: {
+    imports = [ ../../lock/nixos/pwcheck.nix ];
+    users.users.alice = { isNormalUser = true; uid = 1000; };
+    services.getty.autologinUser = "alice";
+    services.skorupa-pwcheck = {
+      enable = true;
+      package = worker;
+      user = "alice";
+    };
+    hardware.graphics.enable = true;
+    systemd.tmpfiles.rules = [ "d ${control} 0700 alice users -" ];
+    environment.systemPackages = [ credential ];
+    virtualisation = {
+      cores = 2;
+      memorySize = 2048;
+      qemu.options = [ "-vga" "none" "-device" "virtio-gpu-pci" ];
+    };
+    programs.bash.loginShellInit = ''
+      if [ "$(tty)" = /dev/tty1 ]; then
+        export LIBSEAT_BACKEND=logind LIBGL_ALWAYS_SOFTWARE=1
+        export LD_LIBRARY_PATH=${pkgs.libglvnd}/lib:/run/opengl-driver/lib
+        exec systemd-cat --identifier=skorupa ${compositor}/bin/skorupa-lock-vm \
+          authd-seat ${control} ${pkgs.lib.getExe authd}
+      fi
+    '';
+  };
+
+  testScript = ''
+    control = "${control}"
+    machine.succeed("skorupa-vm-credential set")
+    machine.wait_for_file(f"{control}/phase-1-locked")
+
+    with subtest("wrong password keeps the session locked"):
+        machine.wait_for_file(f"{control}/challenge-1")
+        machine.succeed("skorupa-vm-credential send wrong 1")
+        machine.wait_for_file(f"{control}/verdict-1-denied")
+        machine.succeed(f"test ! -e {control}/phase-2-unlocked")
+
+    with subtest("a credential for a retired attempt reaches nothing"):
+        machine.wait_for_file(f"{control}/challenge-2")
+        machine.fail("skorupa-vm-credential send correct 1")
+        machine.succeed(f"test ! -e {control}/credential-1.sock")
+        machine.succeed(f"test ! -e {control}/verdict-2-granted")
+        machine.succeed(f"test ! -e {control}/phase-2-unlocked")
+
+    with subtest("correct password on the next attempt unlocks"):
+        machine.succeed("skorupa-vm-credential send correct 2")
+        machine.wait_for_file(f"{control}/verdict-2-granted")
+        machine.wait_for_file(f"{control}/phase-2-unlocked")
+
+    with subtest("an expired account stays locked with the correct password"):
+        machine.succeed("chage -E 0 alice")
+        machine.succeed(f"touch {control}/lock-1")
+        machine.wait_for_file(f"{control}/phase-3-locked")
+        machine.wait_for_file(f"{control}/challenge-3")
+        machine.succeed("skorupa-vm-credential send correct 3")
+        machine.wait_for_file(f"{control}/verdict-3-denied")
+        # The denial must come from the account check, not a worker failure.
+        machine.wait_until_succeeds("journalctl --no-pager -g 'account alice has expired'", timeout=10)
+        machine.succeed(f"test ! -e {control}/phase-4-unlocked")
+
+    with subtest("an unavailable checker keeps the session locked"):
+        machine.succeed("chage -E -1 alice")
+        machine.succeed("systemctl stop skorupa-pwcheck.socket")
+        machine.wait_for_file(f"{control}/challenge-4")
+        machine.succeed("skorupa-vm-credential send correct 4")
+        machine.wait_for_file(f"{control}/verdict-4-denied")
+        machine.succeed(f"test ! -e {control}/phase-4-unlocked")
+
+    with subtest("the restored account unlocks on the next attempt"):
+        machine.succeed("systemctl start skorupa-pwcheck.socket")
+        machine.wait_for_file(f"{control}/challenge-5")
+        machine.succeed("skorupa-vm-credential send correct 5")
+        machine.wait_for_file(f"{control}/verdict-5-granted")
+        machine.wait_for_file(f"{control}/phase-4-unlocked")
+
+    with subtest("a credential after the attempt deadline is never checked"):
+        machine.succeed(f"touch {control}/lock-2")
+        machine.wait_for_file(f"{control}/phase-5-locked")
+        machine.wait_for_file(f"{control}/challenge-6")
+        # Past the stand-in's 25 s attempt limit, before the compositor's 30 s.
+        machine.sleep(27)
+        machine.fail("skorupa-vm-credential send correct 6")
+        machine.succeed(f"test ! -e {control}/credential-6.sock")
+        machine.wait_for_file(f"{control}/challenge-7")
+        machine.succeed(f"test -z \"$(ls {control} | grep '^verdict-6-')\"")
+        machine.succeed(f"test ! -e {control}/phase-6-unlocked")
+        machine.succeed("skorupa-vm-credential send correct 7")
+        machine.wait_for_file(f"{control}/verdict-7-granted")
+        machine.wait_for_file(f"{control}/phase-6-unlocked")
+  '';
+}

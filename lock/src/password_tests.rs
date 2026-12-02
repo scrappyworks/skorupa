@@ -12,6 +12,27 @@ fn dirty_buffer() -> PasswordBuffer {
     PasswordBuffer([0xa5; MAX_FRAME_LEN])
 }
 
+// Keep EOF pending, but never let a broken socket wait block the test suite.
+pub(crate) fn with_open_write_end<T>(sender: UnixStream, test: impl FnOnce() -> T) -> T {
+    use std::{net::Shutdown, sync::mpsc, thread, time::Duration};
+
+    thread::scope(|scope| {
+        let (done, completion) = mpsc::channel::<()>();
+        let watchdog = scope.spawn(move || {
+            let fired = completion.recv_timeout(Duration::from_secs(5))
+                == Err(mpsc::RecvTimeoutError::Timeout);
+            if fired {
+                sender.shutdown(Shutdown::Write).unwrap();
+            }
+            fired
+        });
+        let result = test();
+        drop(done);
+        assert!(!watchdog.join().unwrap(), "EOF watchdog fired");
+        result
+    })
+}
+
 #[test]
 fn req_auth_007_read_and_write_erase_the_whole_buffer() {
     let mut buffer = dirty_buffer();

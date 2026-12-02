@@ -90,6 +90,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pam-client2"
+version = "0.5.6"
+source = "git+https://github.com/scrappyworks/rust-pam-client?rev=f70e1dfd5f4eeeecc4435a3b0037e54a1ef317f9#f70e1dfd5f4eeeecc4435a3b0037e54a1ef317f9"
+dependencies = [
+ "bitflags",
+ "libc",
+ "pam-sys2",
+ "rustversion",
+ "zeroize",
+]
+
+[[package]]
+name = "pam-sys2"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63e07ea89c210813e1a48fc32cb358ba693aae8ca70163461e22d11f1884bf1d"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "proptest"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -156,9 +177,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustversion"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
 name = "skorupa-lock"
 version = "0.0.0"
 dependencies = [
+ "pam-client2",
+ "proptest",
  "rustix",
  "skorupa-protocol",
  "zeroize",
