@@ -1,6 +1,6 @@
 # Socket-activated `skorupa-pwcheck` for one account (REQ-AUTH-006).
 #
-# Only `user` can connect. Each connection starts a fresh worker as root
+# Only `client` can connect. Each connection starts a fresh worker as root
 # with no capabilities, which reads one request and replies with one byte.
 { config, lib, ... }:
 let
@@ -16,7 +16,17 @@ in
     };
     user = lib.mkOption {
       type = lib.types.strMatching "[a-z_][a-z0-9_-]*";
-      description = "The account the worker checks; it alone may connect.";
+      description = "The account the worker checks.";
+    };
+    client = lib.mkOption {
+      type = lib.types.strMatching "[a-z_][a-z0-9_-]*";
+      default = cfg.user;
+      defaultText = lib.literalExpression "config.services.skorupa-pwcheck.user";
+      description = ''
+        The one account that may connect (REQ-AUTH-021). Set it to the
+        account `skorupa-authd` runs as, so that processes of the checked
+        account cannot ask for password checks themselves.
+      '';
     };
     service = lib.mkOption {
       type = lib.types.strMatching "[a-z0-9-]{1,64}";
@@ -54,10 +64,24 @@ in
       socketConfig = {
         ListenStream = "/run/skorupa-pwcheck.sock";
         Accept = true;
-        SocketUser = cfg.user;
+        SocketUser = cfg.client;
         SocketMode = "0600";
         # One check at a time; systemd refuses further peers meanwhile.
         MaxConnections = 1;
+      };
+    };
+
+    # A switch does not restart a changed socket unit, which would leave the
+    # previous client connected. This unit restarts the socket when it changes.
+    systemd.services.skorupa-pwcheck-owner = {
+      description = "Apply the owner of the pwcheck socket";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "skorupa-pwcheck.socket" ];
+      restartTriggers = [ cfg.client ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${config.systemd.package}/bin/systemctl restart skorupa-pwcheck.socket";
       };
     };
 
