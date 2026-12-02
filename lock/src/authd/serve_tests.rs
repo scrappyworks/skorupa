@@ -1,4 +1,4 @@
-use std::io::{IoSlice, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
@@ -14,6 +14,10 @@ use skorupa_protocol::{
 };
 
 use super::{ServeError, adopt, receive_challenge};
+
+const LIMIT: Duration = Duration::from_millis(200);
+/// For tests whose whole frame is already queued.
+const GENEROUS: Duration = Duration::from_secs(5);
 
 fn challenge(attempt: u32) -> Challenge {
     Challenge {
@@ -55,13 +59,13 @@ fn req_auth_018_each_challenge_comes_with_its_own_channel() {
     send(&compositor, challenge(1), &[credential(b"one")]);
     send(&compositor, challenge(2), &[credential(b"two")]);
     for (attempt, expected) in [(1, "one"), (2, "two")] {
-        let (held, mut channel) = receive_challenge(&authd).unwrap().unwrap();
+        let (held, mut channel) = receive_challenge(&authd, GENEROUS).unwrap().unwrap();
         let mut text = String::new();
         channel.read_to_string(&mut text).unwrap();
         assert_eq!((held, text.as_str()), (challenge(attempt), expected));
     }
     drop(compositor);
-    assert!(receive_challenge(&authd).unwrap().is_none());
+    assert!(receive_challenge(&authd, GENEROUS).unwrap().is_none());
 }
 
 #[test]
@@ -74,7 +78,7 @@ fn req_auth_020_any_other_descriptor_or_channel_is_refused() {
     ] {
         let (compositor, authd) = UnixStream::pair().unwrap();
         send(&compositor, challenge(1), &fds);
-        let result = receive_challenge(&authd);
+        let result = receive_challenge(&authd, GENEROUS);
         assert!(
             matches!(result, Err(ServeError::Descriptors)),
             "{}",
@@ -89,7 +93,7 @@ fn req_auth_020_a_descriptor_in_a_later_part_of_the_frame_counts() {
     let mut bytes = [0; MAX_FRAME_LEN];
     let len = Message::Challenge(challenge(1)).encode(&mut bytes).unwrap();
     send_part(&compositor, &bytes[..4], &[credential(b"")]);
-    let reader = thread::spawn(move || receive_challenge(&authd));
+    let reader = thread::spawn(move || receive_challenge(&authd, Duration::from_secs(5)));
     thread::sleep(Duration::from_millis(50));
     send_part(&compositor, &bytes[4..len], &[credential(b"")]);
     assert!(matches!(
@@ -127,4 +131,32 @@ fn req_auth_020_an_unconnected_or_foreign_stream_is_refused() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     assert!(adopt(OwnedFd::from(tcp)).is_err());
+}
+
+/// `receive_challenge` after `bytes` of a frame, bounded so that a missing
+/// deadline fails the test instead of hanging it.
+fn stalled(bytes: &[u8], limit: Duration) -> Result<(), ServeError> {
+    let (mut compositor, authd) = UnixStream::pair().unwrap();
+    compositor.write_all(bytes).unwrap();
+    let (done, result) = std::sync::mpsc::channel();
+    thread::spawn(move || done.send(receive_challenge(&authd, limit).map(|_| ())));
+    let result = result.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(compositor);
+    result
+}
+
+#[test]
+fn req_auth_020_a_stalled_frame_ends_by_its_deadline() {
+    let started = std::time::Instant::now();
+    assert!(
+        matches!(stalled(&[9, 0], LIMIT), Err(ServeError::Io(e)) if e.kind() == io::ErrorKind::TimedOut)
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    // Limits that cannot be armed are refused, not waited on.
+    for limit in [Duration::ZERO, Duration::MAX] {
+        assert!(
+            matches!(stalled(&[9], limit), Err(ServeError::Io(_))),
+            "{limit:?}"
+        );
+    }
 }
