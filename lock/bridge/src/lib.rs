@@ -9,6 +9,7 @@
 
 pub mod channel;
 pub mod logind;
+pub mod notify;
 
 use skorupa_protocol::bridge::{HoldToken, Order, Report};
 
