@@ -64,6 +64,8 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_file(f"{control}/challenge-3")
         machine.succeed("skorupa-vm-credential send correct")
         machine.wait_for_file(f"{control}/verdict-3-denied")
+        # The denial must come from the account check, not a worker failure.
+        machine.succeed("journalctl --no-pager -g 'account alice has expired'")
         machine.succeed(f"test ! -e {control}/phase-4-unlocked")
 
     with subtest("the restored account unlocks on the next attempt"):

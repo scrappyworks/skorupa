@@ -80,18 +80,19 @@ mod judging {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use skorupa_protocol::{Attempt, Challenge, CompositorInstance, LockEpoch, Outcome, SessionId};
+    use skorupa_protocol::{
+        Attempt, Challenge, CompositorInstance, LockEpoch, Outcome, SessionId, Verdict,
+    };
 
     use super::FRAME;
-    use crate::authd::Challenges;
-    use crate::authd::judge;
+    use crate::authd::{Challenges, judge};
 
-    fn challenge() -> Challenge {
+    fn challenge(attempt: u32) -> Challenge {
         Challenge {
             compositor_instance: CompositorInstance([7; 16]),
             session: SessionId::new(b"c2").unwrap(),
             epoch: LockEpoch(4),
-            attempt: Attempt(2),
+            attempt: Attempt(attempt),
         }
     }
 
@@ -103,11 +104,7 @@ mod judging {
     }
 
     /// One judgement against a fake worker; also reports whether it was asked.
-    fn run(
-        challenges: &mut Challenges,
-        request: &[u8],
-        reply: &'static [u8],
-    ) -> (Option<Outcome>, bool) {
+    fn run(challenges: &mut Challenges, reply: &'static [u8]) -> (Option<Verdict>, bool) {
         let (authd, mut worker) = UnixStream::pair().unwrap();
         let fake = thread::spawn(move || {
             let mut request = Vec::new();
@@ -120,7 +117,6 @@ mod judging {
         let mut authd = Some(authd);
         let verdict = judge(
             challenges,
-            &credential(request),
             || {
                 asked.set(true);
                 Ok(authd.take().unwrap())
@@ -132,22 +128,26 @@ mod judging {
         if asked.get() {
             assert_eq!(forwarded, FRAME);
         }
-        if let Some(verdict) = verdict {
-            assert_eq!(challenge().verdict(verdict.outcome), verdict);
-        }
-        (verdict.map(|verdict| verdict.outcome), asked.get())
+        (verdict, asked.get())
     }
 
     #[test]
     fn req_auth_018_one_credential_one_check_one_verdict() {
         let mut challenges = Challenges::default();
-        assert_eq!(run(&mut challenges, FRAME, b"\0"), (None, false));
-        assert!(challenges.admit(challenge()));
-        assert_eq!(
-            run(&mut challenges, FRAME, b"\0"),
-            (Some(Outcome::Granted), true)
-        );
-        assert_eq!(run(&mut challenges, FRAME, b"\0"), (None, false));
+        assert_eq!(run(&mut challenges, b"\0"), (None, false));
+        assert!(challenges.admit(challenge(2), credential(FRAME)));
+        let granted = challenge(2).verdict(Outcome::Granted);
+        assert_eq!(run(&mut challenges, b"\0"), (Some(granted), true));
+        assert_eq!(run(&mut challenges, b"\0"), (None, false));
+    }
+
+    #[test]
+    fn req_auth_018_a_superseded_channel_is_never_read() {
+        let mut challenges = Challenges::default();
+        assert!(challenges.admit(challenge(2), credential(FRAME)));
+        assert!(challenges.admit(challenge(3), credential(b"")));
+        let denied = challenge(3).verdict(Outcome::Denied);
+        assert_eq!(run(&mut challenges, b"\0"), (Some(denied), false));
     }
 
     #[test]
@@ -160,12 +160,10 @@ mod judging {
             (b"", b"\0", false),
         ] {
             let mut challenges = Challenges::default();
-            assert!(challenges.admit(challenge()));
+            assert!(challenges.admit(challenge(2), credential(request)));
             let reply: &'static [u8] = reply;
-            assert_eq!(
-                run(&mut challenges, request, reply),
-                (Some(Outcome::Denied), asked)
-            );
+            let denied = challenge(2).verdict(Outcome::Denied);
+            assert_eq!(run(&mut challenges, reply), (Some(denied), asked));
         }
     }
 }

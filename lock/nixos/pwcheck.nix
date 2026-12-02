@@ -67,6 +67,8 @@ in
       LimitCORE = 0;
       # The worker's read deadline does not bound PAM; this does.
       RuntimeMaxSec = 10;
+      # A module that ignores SIGTERM must not hold the only slot for long.
+      TimeoutStopSec = 1;
       PrivateTmp = true;
       PrivateDevices = true;
       ProtectSystem = "strict";
