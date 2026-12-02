@@ -23,7 +23,9 @@ use smithay::backend::renderer::utils::{
 };
 use smithay::backend::renderer::{ImportMemWl, buffer_dimensions};
 use smithay::desktop::utils::{OutputPresentationFeedback, output_update};
-use smithay::input::keyboard::{FilterResult, KeyboardSource, ModifiersState, XkbConfig, keysyms};
+use smithay::input::keyboard::{
+    FilterResult, KeyboardSource, ModifiersState, XkbConfig, keysyms, xkb,
+};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -70,7 +72,7 @@ pub struct Config {
     pub max_buffer_size: (i32, i32),
     /// Maximum wait for a session render fence or for a submitted page flip.
     pub flip_timeout: Duration,
-    /// Compile the fixed `evdev`/`pc105`/`us` keymap and ignore `XKB_DEFAULT_*`.
+    /// Compile the default `evdev`/`pc105`/`us` keymap and ignore `XKB_DEFAULT_*`.
     /// Tests set it so that keycodes mean the same keys on every machine.
     pub pin_keymap: bool,
 }
@@ -229,20 +231,15 @@ impl State {
 
         let mut seats = SeatState::new();
         let mut seat = seats.new_wl_seat(dh, "seat0");
+        // A pinned keymap uses the compiled-in names, not `XKB_DEFAULT_*`.
+        let (xkb, flags) = if config.pin_keymap {
+            (XkbConfig::default(), xkb::CONTEXT_NO_ENVIRONMENT_NAMES)
+        } else {
+            (XkbConfig::default(), xkb::CONTEXT_NO_FLAGS)
+        };
         // Without a keymap (no XKB data on this system) clients still get a
         // seat, only without a keyboard.
-        let xkb = if config.pin_keymap {
-            XkbConfig {
-                rules: "evdev",
-                model: "pc105",
-                layout: "us",
-                variant: "",
-                options: None,
-            }
-        } else {
-            XkbConfig::default()
-        };
-        if let Err(err) = seat.add_keyboard(xkb, 200, 25) {
+        if let Err(err) = seat.add_keyboard_with_context_flags(xkb, 200, 25, flags) {
             operational_warning!("keymap_unavailable", "no keyboard: the default keymap did not compile", %err);
         }
 
@@ -936,6 +933,22 @@ mod tests {
     use smithay::reexports::wayland_server::Display;
 
     use super::*;
+
+    /// REQ-INPUT-007: the pinned keymap holds under a hostile environment.
+    /// The child process runs the key test with a layout and options that
+    /// would move the keys it presses.
+    #[test]
+    fn req_input_007_pinned_keymap_ignores_the_xkb_environment() {
+        let test = "state::tests::req_lock_003_clears_held_keys_and_skips_keys_while_fenced";
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env("XKB_DEFAULT_LAYOUT", "dvorak")
+            .env("XKB_DEFAULT_VARIANT", "dvorak")
+            .env("XKB_DEFAULT_OPTIONS", "altwin:swap_alt_win,caps:swapescape")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 
     #[test]
     fn req_lock_003_clears_held_keys_and_skips_keys_while_fenced() -> Result<(), Box<dyn Error>> {
