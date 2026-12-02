@@ -1,5 +1,5 @@
-# Lock to unlock through the real compositor lock, authd logic, pwcheck and
-# Linux-PAM (REQ-AUTH-001, REQ-AUTH-003, REQ-AUTH-005). A guest helper stands
+# Lock to unlock through the real compositor lock, the authd process, pwcheck and
+# Linux-PAM (REQ-AUTH-001, REQ-AUTH-003, REQ-AUTH-005, REQ-AUTH-018, REQ-AUTH-020). A guest helper stands
 # in for `lock/ui` on the credential channel.
 { pkgs, compositor, authd, worker }:
 
@@ -93,7 +93,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"touch {control}/lock-2")
         machine.wait_for_file(f"{control}/phase-5-locked")
         machine.wait_for_file(f"{control}/challenge-6")
-        # Past the stand-in's 25 s attempt limit, before the compositor's 30 s.
+        # Past the gateway's 4 s connection limit, before the compositor's 30 s.
         machine.sleep(27)
         machine.fail("skorupa-vm-credential send correct 6")
         machine.succeed(f"test ! -e {control}/credential-6.sock")
