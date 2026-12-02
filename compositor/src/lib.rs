@@ -104,11 +104,10 @@ impl Compositor {
         self.state.session_lock.as_ref().map(SessionLock::phase)
     }
 
-    /// Locks the session after `timeout` without input (REQ-LOCK-005). The
-    /// timer runs in the compositor and only while the session is unlocked.
+    /// Locks the session after `timeout` without input (REQ-LOCK-005).
     ///
     /// # Errors
-    /// `NotFound` without an installed session lock, `AlreadyExists` for a second call.
+    /// `NotFound` without a session lock, `AlreadyExists` for a second call.
     pub fn enable_idle_lock(&mut self, timeout: idle::Timeout, now: Clocks) -> io::Result<()> {
         self.state.enable_idle_lock(timeout, now)
     }
@@ -258,6 +257,8 @@ impl Compositor {
     ) -> Result<(), Box<dyn Error>> {
         let layout_now = self.state.refresh_lock_clock(now, sample);
         self.state.receive_verdict(sample);
+        // Before the requests: a busy client cannot hold back a due lock.
+        self.state.tick_idle(layout_now, sample);
         // Wayland dispatch drains ready requests. While a cover is pending,
         // only its presentation or confirmed output-off can release that work.
         let cover_pending = self.session_phase() == Some(lock::Phase::Locking);
