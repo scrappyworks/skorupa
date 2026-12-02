@@ -30,6 +30,7 @@ fn req_auth_019_only_later_bindings_are_admitted() {
         challenge(2, b"c2", 4, 0),
         challenge(1, b"c3", 4, 0),
     ] {
+        assert!(!challenges.would_admit(&refused), "{refused:?}");
         assert!(!challenges.admit(refused, channel()), "{refused:?}");
     }
     assert_eq!(

@@ -70,6 +70,8 @@ pub fn connect_pwcheck(path: &Path, deadline: Instant) -> io::Result<UnixStream>
     )?;
     sockopt::set_socket_timeout(&socket, sockopt::Timeout::Send, Some(left))?;
     connect(&socket, &SocketAddrUnix::new(path)?)?;
+    // The timeout was sampled before the call; a late connection is refused.
+    remaining(deadline).ok_or(io::ErrorKind::TimedOut)?;
     Ok(UnixStream::from(socket))
 }
 
