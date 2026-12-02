@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """Check that `authd` links no D-Bus, network or GUI crate (REQ-AUTH-010).
 
-`skorupa-authd` is a binary of the `skorupa-lock` package. Cargo records
-dependencies per package, so this covers everything reachable from it in
-Cargo.lock, development dependencies included; a bridge or UI is another package.
+`skorupa-authd` is a binary of the `skorupa-lock` package, and Cargo records
+dependencies per package, so the check covers every crate reachable from that
+package in Cargo.lock, including development dependencies. A D-Bus bridge or
+a UI belongs in another package.
+
+A crate on the deny list is refused by name. Any other crate that is not on
+the allow list is refused until someone has reviewed it and added it there.
+
+    authd-deps.py [--lockfile Cargo.lock] [--package skorupa-lock]
 """
 
 import argparse
@@ -24,12 +30,30 @@ FORBIDDEN = (
 )
 
 
+# Reviewed crates and where each one may come from. Adding a crate, or moving
+# one to another source, is a decision about what `authd` links.
+ALLOWED = {
+    "registry": frozenset((
+        "autocfg", "bitflags", "cfg-if", "chacha20", "core_detect", "cpufeatures", "errno",
+        "getrandom", "libc", "linux-raw-sys", "num-traits", "pam-sys2", "proptest", "r-efi",
+        "rand", "rand_core", "rand_xorshift", "regex-syntax", "rustix", "rustversion",
+        "unarray", "windows-link", "windows-sys", "zeroize",
+    )),
+    "git": frozenset(("pam-client2",)),
+    "path": frozenset(("skorupa-protocol",)),
+}
+
+
+def source_kind(source: str | None) -> str:
+    return "path" if source is None else source.split("+", 1)[0]
+
+
 def forbidden(name: str) -> bool:
     return any(name == entry or (entry.endswith("-") and name.startswith(entry)) for entry in FORBIDDEN)
 
 
-def reachable(lock: dict, package: str) -> set[str]:
-    """The name of every crate that `package` depends on, directly or not.
+def reachable(lock: dict, package: str) -> set[tuple[str, str]]:
+    """The (name, source kind) of every crate that `package` depends on.
 
     Edges follow the exact package a lock entry names: name, version and
     source, so two crates that share a name keep their own dependencies.
@@ -64,7 +88,7 @@ def reachable(lock: dict, package: str) -> set[str]:
             if key not in seen:
                 seen.add(key)
                 pending.append(key)
-    return {name for name, _, _ in seen}
+    return {(name, source_kind(source)) for name, _, source in seen}
 
 
 def main() -> int:
@@ -74,10 +98,16 @@ def main() -> int:
     arguments = parser.parse_args()
     lock = tomllib.loads(arguments.lockfile.read_text())
     linked = reachable(lock, arguments.package)
-    refused = sorted(name for name in linked if forbidden(name))
+    refused = sorted(name for name, _ in linked if forbidden(name))
+    unreviewed = sorted(
+        name for name, kind in linked
+        if not forbidden(name) and name not in ALLOWED.get(kind, ())
+    )
     for name in refused:
         print(f"authd-deps: {arguments.package} links {name} (REQ-AUTH-010)", file=sys.stderr)
-    return 1 if refused else 0
+    for name in unreviewed:
+        print(f"authd-deps: {arguments.package} links unreviewed {name}; review it and add it to ALLOWED", file=sys.stderr)
+    return 1 if refused or unreviewed else 0
 
 
 if __name__ == "__main__":

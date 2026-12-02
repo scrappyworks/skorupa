@@ -62,6 +62,12 @@ class AuthdDependencyTests(unittest.TestCase):
         for name in ("rustix", "dbusfoo-not", "zeroize"):
             self.assertFalse(gate.forbidden(name), name)
 
+    def test_req_auth_010_a_crate_from_another_source_is_unreviewed(self):
+        git = "git+https://example.invalid/rustix"
+        result = self.run_gate(lock(("skorupa-lock", ("rustix",)), ("rustix", "1.0.0", git, ())))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unreviewed rustix", result.stderr)
+
     def test_req_auth_010_same_name_and_version_from_two_sources_stay_apart(self):
         registry, git = REGISTRY, "git+https://example.invalid/r"
         result = self.run_gate(
@@ -74,6 +80,11 @@ class AuthdDependencyTests(unittest.TestCase):
             )
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_req_auth_010_an_unreviewed_crate_fails(self):
+        result = self.run_gate(lock(("skorupa-lock", ("sdl2",)), ("sdl2", ())))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unreviewed sdl2", result.stderr)
 
     def test_req_auth_010_two_versions_keep_their_own_dependencies(self):
         result = self.run_gate(
