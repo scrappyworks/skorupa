@@ -307,6 +307,8 @@ fn req_auth_003_deadline_reader_preserves_socket_settings() {
 fn req_auth_008_password_types_print_no_content() {
     const CANARY: &[u8] = b"canary-\xff-password";
     assert!(!implements_debug!(PasswordBuffer));
+    // The guard that borrows the raw frame during I/O.
+    assert!(!implements_debug!(super::Wipe<'static>));
     let mut frame = Vec::new();
     PasswordBuffer::default()
         .write_to(&mut frame, &Password::new(CANARY).unwrap())
@@ -325,6 +327,8 @@ fn req_auth_008_password_types_print_no_content() {
         .read_request_with(&mut Cursor::new(&frame), |_| ())
         .unwrap_err();
     assert!(matches!(error, PasswordIoError::Wire(_)));
-    let shown = format!("{error:?}");
-    assert!(shown.len() < 40 && !shown.contains('['), "error debug grew");
+    assert!(matches!(
+        format!("{error:?}").as_str(),
+        "Wire(TrailingBytes)"
+    ));
 }
