@@ -1,0 +1,74 @@
+# Socket-activated `skorupa-pwcheck` for one account (REQ-AUTH-006).
+#
+# Only `user` can connect. Each connection starts a fresh worker as root
+# with no capabilities, which reads one request and replies with one byte.
+{ config, lib, ... }:
+let
+  cfg = config.services.skorupa-pwcheck;
+in
+{
+  options.services.skorupa-pwcheck = {
+    enable = lib.mkEnableOption "the Skorupa password check worker";
+    package = lib.mkOption {
+      type = lib.types.package;
+      description = "Package providing `skorupa-pwcheck`.";
+    };
+    user = lib.mkOption {
+      type = lib.types.strMatching "[a-z_][a-z0-9_-]*";
+      description = "The account the worker checks; it alone may connect.";
+    };
+    service = lib.mkOption {
+      type = lib.types.strMatching "[a-z0-9-]{1,64}";
+      default = "skorupa-lock";
+      description = "PAM service name. Must not be `other`.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.service != "other";
+        message = "skorupa-pwcheck must use a named PAM service.";
+      }
+    ];
+    # Password plus account checks from the default NixOS stack.
+    security.pam.services.${cfg.service} = { };
+
+    systemd.sockets.skorupa-pwcheck = {
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = "/run/skorupa-pwcheck.sock";
+        Accept = true;
+        SocketUser = cfg.user;
+        SocketMode = "0600";
+        # One check at a time; systemd refuses further peers meanwhile.
+        MaxConnections = 1;
+      };
+    };
+
+    systemd.services."skorupa-pwcheck@".serviceConfig = {
+      ExecStart = "${lib.getExe cfg.package} ${cfg.service} ${cfg.user}";
+      User = "root";
+      StandardInput = "socket";
+      StandardOutput = "null";
+      StandardError = "journal";
+      CapabilityBoundingSet = "";
+      AmbientCapabilities = "";
+      NoNewPrivileges = true;
+      LimitCORE = 0;
+      # The worker's read deadline does not bound PAM; this does.
+      RuntimeMaxSec = 10;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectControlGroups = true;
+      RestrictAddressFamilies = [ "AF_UNIX" ];
+      RestrictNamespaces = true;
+      LockPersonality = true;
+      SystemCallArchitectures = "native";
+    };
+  };
+}

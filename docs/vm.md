@@ -91,6 +91,19 @@ cases against the real `skorupa-pwcheck` and its Linux-PAM backend:
 nix build --no-link .#checks.x86_64-linux.vm-pwcheck --print-build-logs
 ```
 
+## pwcheck socket
+
+```sh
+nix build --no-link .#checks.x86_64-linux.vm-pwcheck-socket --print-build-logs
+```
+
+The guest imports `nixosModules.pwcheck` (`lock/nixos/pwcheck.nix`) for the
+synthetic user `probe` and the default NixOS `skorupa-lock` PAM stack. As
+`probe`, a correct password gets reply byte 0, a wrong one 1, a malformed
+frame 2, and a correct retry after a denial 0 again; another user cannot
+connect. The test reads the unit's `User`, capability sets and
+`NoNewPrivileges`; it does not inspect the short-lived worker process.
+
 ## Session lock
 
 The lock guest uses the DRM compositor with a scripted broker attached through
