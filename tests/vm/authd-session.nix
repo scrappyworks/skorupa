@@ -111,7 +111,8 @@ pkgs.testers.runNixOSTest {
         # The scan must see a planted copy, or a clean result proves nothing.
         machine.succeed("(env PLANTED=$(cat /run/skorupa-vm-password) sleep 60 >/dev/null 2>&1 &)")
         machine.fail("skorupa-vm-canary-scan")
-        machine.succeed("pkill sleep")
+        machine.succeed("pkill -x sleep")
+        machine.wait_until_fails("pgrep -x sleep")
         machine.succeed("skorupa-vm-canary-scan")
   '';
 }

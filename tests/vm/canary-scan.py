@@ -48,6 +48,8 @@ def hits(needle: bytes):
 
 
 found = list(hits(STORE.read_bytes()))
+needle = STORE.read_text()
 for place in found:
-    print(f"password found in {place}")
+    # A path may contain the password itself; never print it.
+    print(f"password found in {place.replace(needle, '<redacted>')}")
 sys.exit(1 if found else 0)
