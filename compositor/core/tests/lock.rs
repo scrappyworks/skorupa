@@ -572,11 +572,8 @@ fn req_auth_014_the_decision_does_not_depend_on_the_clock_origin() {
         (trace, rig.state.phase())
     }
     let edge = Duration::from_millis(10);
-    for wait in [
-        Duration::ZERO,
-        ATTEMPT_TIMEOUT - edge,
-        ATTEMPT_TIMEOUT + edge,
-    ] {
+    let before = ATTEMPT_TIMEOUT.checked_sub(edge).unwrap();
+    for wait in [Duration::ZERO, before, ATTEMPT_TIMEOUT + edge] {
         let (early, phase) = run(Duration::from_secs(100), wait);
         for origin in [Duration::ZERO, Duration::from_secs(4_000_000_000)] {
             assert_eq!(
