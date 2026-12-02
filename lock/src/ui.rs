@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+pub mod raster;
+
 use skorupa_protocol::password::{MAX_PASSWORD_LEN, Password};
 use zeroize::Zeroize;
 
