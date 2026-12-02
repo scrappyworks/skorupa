@@ -91,8 +91,10 @@ stateDiagram-v2
   greeter, which asks for the password.
 - **Idle lock** lives in the compositor.
 - **polkit** prompts are drawn by `lock/ui`. The bridge registers the agent and receives each
-  `BeginAuthentication` with its cookie. polkit's helper (`polkit-agent-helper-1`) runs PAM as
-  root and reports to polkitd itself; the bridge never starts it. It is started per connection by
+  `BeginAuthentication` with its action id, message and cookie. It admits one request at a time,
+  with one more waiting; any further request is declined at once with a busy error, before a
+  helper connection is opened. polkit's helper (`polkit-agent-helper-1`) runs PAM as root and
+  reports to polkitd itself; the bridge never starts it. It is started per connection by
   polkit's own socket unit, which needs systemd with that unit enabled and a kernel with
   `SO_PEERPIDFD`. Without them the bridge does not register the agent and polkit prompts fail
   closed with a structured error; there is no fallback path. The bridge picks the user for the
@@ -100,14 +102,18 @@ stateDiagram-v2
   else the first offered user; none means the request is declined), connects to the socket as
   the desktop user, sends that user and the cookie, and at once passes the connected
   descriptor to the compositor, which passes it to `lock/ui` as that prompt's credential
-  channel. The bridge then neither reads nor writes the stream, so the PAM conversation
-  (prompts, info text, the password) is seen only by `lock/ui` and the helper. `lock/ui`
-  reads lines of at most 1 KiB, answers at most 512 bytes, allows at most 8 exchanges and 120
-  seconds, and ends the prompt as failed on anything longer or malformed. A prompt ends with
-  a structured status from `lock/ui` (completed, failed, cancelled), which the bridge turns into
-  the reply to `BeginAuthentication`; the status grants nothing, because polkitd decides from the
-  helper's own report for the cookie. `CancelAuthentication(cookie)` makes the bridge tell the
-  compositor to dismiss the prompt of that cookie and close its stream; a late status is
+  channel; each sender closes its own copy once the next process holds the descriptor. The
+  bridge then neither reads nor writes the stream, so the PAM conversation (prompts, info
+  text, the password) is seen only by `lock/ui` and the helper. Beside the descriptor the
+  bridge passes the action id and message, cut to 256 bytes each, and `lock/ui` draws them in
+  a field apart from the PAM text so that the user sees which action the password authorizes.
+  `lock/ui` reads lines of at most 1 KiB, allows at most 8 exchanges and 120 seconds, and
+  ends the prompt as failed on anything longer or malformed. The helper reads each answer into
+  a 512-byte buffer with its newline, so an answer is at most 510 bytes. A prompt ends with a
+  structured status from `lock/ui` (completed, failed, cancelled), which the bridge turns into
+  the reply to `BeginAuthentication`; the status grants nothing, because polkitd decides from
+  the helper's own report for the cookie. `CancelAuthentication(cookie)` makes the bridge tell
+  the compositor to dismiss the prompt of that cookie and close its stream; a late status is
   ignored. `authd` stays free of D-Bus and of polkit (REQ-AUTH-010, REQ-AUTH-012). Whether the
   helper accepts this on a stock NixOS polkit is checked by the VM test of REQ-AUTH-012 before
   any code relies on it.
@@ -220,7 +226,7 @@ fixed timer.
 ## Dependencies
 
 - Smithay pinned without patches. Optional `reis` is proposed upstream.
-- No tokio. zbus 6 (default features off, `proxy` and its own single-thread runtime) only in the shell and `lock/bridge`, which is its own crate so that no D-Bus code is linked into `authd`, `pwcheck` or `lock/ui` (REQ-DEP-011).
+- No tokio. zbus 6 (default features off, `proxy`, `service` and its own single-thread runtime) only in the shell and `lock/bridge`, which is its own crate so that no D-Bus code is linked into `authd`, `pwcheck` or `lock/ui` (REQ-DEP-011).
 - `serde` and `toml` only in the shell and the compositor, and `serde` in `lock/bridge` because zbus needs it; other parts parse their own small formats.
 - `png` instead of `image`, no `resvg`.
 - `cargo deny` blocks known vulnerabilities and warns on unmaintained crates.
