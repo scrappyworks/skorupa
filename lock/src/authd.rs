@@ -11,6 +11,9 @@ use skorupa_protocol::password::Password;
 use crate::pam::WorkerOutcome;
 use crate::password::PasswordBuffer;
 
+mod challenge;
+pub use challenge::Challenges;
+
 /// Sends one password frame on a fresh `pwcheck` connection, half-closes it
 /// and reads the single reply byte. Every I/O step is bounded by `deadline`.
 /// Returns `None` for a timeout, an I/O error, a reset, or any reply other
