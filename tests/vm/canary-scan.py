@@ -1,4 +1,4 @@
-"""Guest-only scan for the disposable password (REQ-AUTH-008, REQ-AUTH-009).
+"""Guest-only scan for the disposable password (REQ-AUTH-008, REQ-OPS-016).
 
 Looks for the password stored by `authd-credential.py` in the journal, in the
 arguments and environment of every process, and in files that processes and
@@ -35,7 +35,11 @@ def hits(needle: bytes):
             if needle in data:
                 yield f"/proc/{pid}/{name}"
     for root in ROOTS:
-        for base, _, names in os.walk(root, followlinks=False):
+        for base, dirs, names in os.walk(root, followlinks=False):
+            # Names count too: an empty file or a directory can carry it.
+            for name in dirs + names:
+                if needle in os.fsencode(os.path.join(base, name)):
+                    yield os.path.join(base, name)
             for name in names:
                 path = Path(base, name)
                 if path == STORE or path.is_symlink() or not path.is_file():
