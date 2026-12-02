@@ -7,10 +7,11 @@
 //! process exits and the service manager restarts it.
 
 use std::collections::VecDeque;
+use std::env;
 use std::future::poll_fn;
 use std::io::{Write, stdin};
 use std::os::fd::AsFd;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,7 @@ use skorupa_bridge::channel::{FRAME_TIMEOUT, receive_order, send_report};
 use skorupa_bridge::logind::{
     INHIBIT_MODE, INHIBIT_WHAT, ManagerProxy, SessionProxy, backoff, prepare_for_sleep,
 };
+use skorupa_bridge::notify;
 use skorupa_bridge::{Effect, Event, Signal, State, step};
 use skorupa_protocol::bridge::Report;
 use zbus::export::futures_core::Stream;
@@ -105,8 +107,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ))
     });
     ready.recv()?;
+    // A delay inhibitor the service manager kept across a restart counts as
+    // held. The manager keeps its copy until the release removes it
+    // (REQ-LOCK-027).
+    let adopted = notify::handed_back(
+        std::process::id(),
+        env::var("LISTEN_PID").ok().as_deref(),
+        env::var("LISTEN_FDS").ok().as_deref(),
+        env::var("LISTEN_FDNAMES").ok().as_deref(),
+    );
     let sleeps = tx.clone();
-    thread::spawn(move || stop(&format!("{:?}", block_on(watch_sleep(&sleeps)))));
+    thread::spawn(move || stop(&format!("{:?}", block_on(watch_sleep(&sleeps, adopted)))));
 
     // Nonces count up from the boot clock in nanoseconds, which only runs
     // forward, so a restarted bridge never repeats one (REQ-LOCK-024). The
@@ -114,7 +125,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let boot = clock_gettime(ClockId::Boottime);
     let nanos =
         u64::try_from(boot.tv_sec)?.saturating_mul(1_000_000_000) + u64::try_from(boot.tv_nsec)?;
+    let store = notify::connect(&env::var_os("NOTIFY_SOCKET").ok_or("no NOTIFY_SOCKET")?)?;
     let (mut state, mut _held) = (State::new(nanos), None);
+    // The inherited descriptor stays open in this process (it cannot be closed
+    // without `unsafe`), so its release ends the process; the service manager
+    // restarts it.
+    let inherited_copy = adopted;
     let mut pending = VecDeque::new();
     let mut message = rx.recv()?;
     loop {
@@ -127,6 +143,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 event
             }
+            // The acquiring thread has stored it with the service manager already.
             Message::Inhibitor(fd) => {
                 _held = Some(fd);
                 Event::InhibitorAcquired
@@ -147,11 +164,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Effect::Send(report) => send_report(&channel, report, FRAME_TIMEOUT)?,
                 Effect::Exit => stop("no delay inhibitor"),
-                Effect::ReleaseInhibitor => _held = None,
+                Effect::ReleaseInhibitor => {
+                    _held = None;
+                    notify::remove(&store)?;
+                    if inherited_copy {
+                        // No logging first: nothing may delay the exit that closes the descriptor.
+                        std::process::exit(1);
+                    }
+                }
                 Effect::AcquireInhibitor { attempt } => {
                     // Off this thread: a Lock must not wait for the backoff.
                     let tx = tx.clone();
-                    thread::spawn(move || block_on(acquire(&tx, attempt)));
+                    let store = store.try_clone()?;
+                    thread::spawn(move || block_on(acquire(&tx, &store, attempt)));
                 }
             }
         }
@@ -193,7 +218,9 @@ async fn system(timeout: Duration) -> zbus::Result<Connection> {
         .await
 }
 
-async fn acquire(tx: &SyncSender<Message>, attempt: u8) {
+/// Takes an inhibitor and stores it with the service manager before it counts
+/// as held; the datagram's delivery is bounded by the socket's write timeout.
+async fn acquire(tx: &SyncSender<Message>, store: &UnixDatagram, attempt: u8) {
     thread::sleep(backoff(attempt));
     let finished = watchdog("acquiring the inhibitor", SETUP_TIMEOUT);
     let asked = async {
@@ -208,18 +235,21 @@ async fn acquire(tx: &SyncSender<Message>, attempt: u8) {
             )
             .await
     };
-    let message = asked.await.map_or(Message::NoInhibitor, Message::Inhibitor);
+    let message = match asked.await {
+        Ok(fd) if notify::store(store, fd.as_fd()).is_ok() => Message::Inhibitor(fd),
+        _ => Message::NoInhibitor,
+    };
     finished.store(true, Ordering::SeqCst);
     let _ = tx.send(message);
 }
 
-async fn watch_sleep(tx: &SyncSender<Message>) -> zbus::Result<()> {
+async fn watch_sleep(tx: &SyncSender<Message>, inherited: bool) -> zbus::Result<()> {
     let connection = system(CALL_TIMEOUT).await?;
     let manager = manager(&connection).await?;
     let mut signals = manager.receive_prepare_for_sleep().await?;
     let preparing = manager.preparing_for_sleep().await?;
     let start = Event::Start {
-        inherited: false,
+        inherited,
         preparing,
     };
     if tx.send(Message::Event(start)).is_err() {

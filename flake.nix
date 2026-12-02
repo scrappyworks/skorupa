@@ -220,6 +220,14 @@
         meta.mainProgram = "skorupa-authd-vm";
       });
 
+      # The bridge, in a debug build like the other VM binaries.
+      bridgeVm = package (main // {
+        pname = "skorupa-bridge";
+        CARGO_PROFILE = "dev";
+        cargoExtraArgs = "--locked -p skorupa-bridge --bin skorupa-bridge";
+        meta.mainProgram = "skorupa-bridge";
+      });
+
       script =
         name: tools: command:
         pkgs.runCommand "skorupa-${name}" { nativeBuildInputs = tools; } ''
@@ -246,6 +254,11 @@
         '';
 
         vm-logind = import ./tests/vm/logind.nix { inherit pkgs; };
+
+        vm-bridge = import ./tests/vm/bridge.nix {
+          inherit pkgs;
+          bridge = bridgeVm;
+        };
 
         vm-pam-oracle = import ./tests/vm/pam-oracle.nix { inherit pkgs; };
 
