@@ -11,6 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use skorupa_compositor::core::idle::Timeout;
 use skorupa_compositor::core::lock::{Clocks, Config, InstanceId, Phase, SessionId};
 use skorupa_compositor::protocol::{
     Attempt, Challenge, MAX_FRAME_LEN, Message, Outcome, PREFIX_LEN, Verdict, decode, frame_len,
@@ -21,6 +22,7 @@ use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
 use smithay::wayland::socket::ListeningSocketSource;
 
 const CONTROL_POLL: Duration = Duration::from_millis(10);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(6);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args_os().skip(1);
@@ -113,6 +115,7 @@ fn run_seat(control: &Path) -> Result<(), Box<dyn Error>> {
     let mut session_flip_tested = false;
     let mut vt_locked = false;
     let mut vt_paused = false;
+    let mut idle_enabled = false;
     let mut disconnect_marked = false;
     loop {
         let now = read_lock_clocks();
@@ -138,6 +141,7 @@ fn run_seat(control: &Path) -> Result<(), Box<dyn Error>> {
             loss_tested = true;
             continue;
         }
+        idle_enabled |= start_idle_lock(&mut compositor, control, now, idle_enabled)?;
         if !vt_locked && control.join("vt-lock").try_exists()? {
             compositor.request_lock(now);
             vt_locked = true;
@@ -402,6 +406,20 @@ fn wake_with_queued_flip(
     Err("the delayed KMS completion did not release its slot".into())
 }
 
+/// Arms the idle lock once the test asks for it. True when it did.
+fn start_idle_lock(
+    compositor: &mut Compositor,
+    control: &Path,
+    now: Clocks,
+    enabled: bool,
+) -> Result<bool, Box<dyn Error>> {
+    if enabled || !control.join("idle-lock").try_exists()? {
+        return Ok(false);
+    }
+    compositor.enable_idle_lock(Timeout::new(IDLE_TIMEOUT)?, now)?;
+    Ok(true)
+}
+
 fn expect_lock(compositor: &Compositor, phase: Phase) -> Result<(), Box<dyn Error>> {
     if compositor.session_phase() != Some(phase) || compositor.pending_lock_ui().is_some() {
         return Err(format!("expected {phase:?} with authentication fenced").into());
@@ -414,7 +432,7 @@ fn run_broker(control: &Path) -> Result<(), Box<dyn Error>> {
     let mut output = io::stdout().lock();
     let mut previous_grant = None;
 
-    for number in 1..=7 {
+    for number in 1..=8 {
         let challenge = read_challenge(&mut input)?;
         fs::write(control.join(format!("challenge-{number}")), [])?;
         wait_for_marker(&control.join(format!("answer-{number}")))?;

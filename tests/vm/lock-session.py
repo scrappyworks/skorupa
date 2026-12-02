@@ -1,4 +1,4 @@
-"""REQ-LOCK-002/003/011/014/019 and REQ-AUTH-001/002/003/017 on the guest KMS seat."""
+"""REQ-LOCK-002/003/005/011/014/019 and REQ-AUTH-001/002/003/017 on the guest KMS seat."""
 
 from datetime import timedelta
 
@@ -130,6 +130,15 @@ with subtest("seat loss invalidates an open verdict before the next cover"):
     verify_frame("seat-return-covered", covered=True)
     signal("answer-7")
     verify_frame("seat-return-unlocked", covered=False)
+
+with subtest("idle time locks the session with no shell running"):
+    # This guest runs no shell at all: only the compositor's timer can lock.
+    machine.fail("pgrep -x skorupa")
+    signal("idle-lock")
+    machine.wait_for_file(f"{control}/challenge-8", timeout=timedelta(seconds=20))
+    verify_frame("idle-locked", covered=True)
+    signal("answer-8")
+    verify_frame("idle-unlocked", covered=False)
 
 with subtest("broker disconnect restores the cover"):
     signal("close-broker")
