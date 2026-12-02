@@ -33,12 +33,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     match role.to_str() {
         Some("seat") => run_seat(&control),
         Some("broker") => run_broker(&control),
-        Some("authd-seat") => {
-            let broker = arguments.next().ok_or("expected the authd executable")?;
-            let mut command = Command::new(broker);
-            command.arg(&control);
-            run_authd_seat(&control, command)
-        }
         _ => Err("unknown VM fixture role".into()),
     }
 }
@@ -47,16 +41,12 @@ struct Broker(Child);
 
 impl Broker {
     fn start(control: &Path) -> io::Result<(Self, UnixStream)> {
-        let mut command = Command::new(std::env::current_exe()?);
-        command.arg("broker").arg(control);
-        Self::spawn(command)
-    }
-
-    fn spawn(mut command: Command) -> io::Result<(Self, UnixStream)> {
         let (compositor, broker) = UnixStream::pair()?;
         let output: OwnedFd = broker.try_clone()?.into();
         let input: OwnedFd = broker.into();
-        let child = command
+        let child = Command::new(std::env::current_exe()?)
+            .arg("broker")
+            .arg(control)
             .stdin(Stdio::from(input))
             .stdout(Stdio::from(output))
             .spawn()?;
@@ -168,78 +158,6 @@ fn run_seat(control: &Path) -> Result<(), Box<dyn Error>> {
             disconnect_marked = true;
         }
 
-        let timeout = compositor.next_deadline().map_or(CONTROL_POLL, |deadline| {
-            deadline
-                .saturating_sub(read_lock_clocks().monotonic)
-                .min(CONTROL_POLL)
-        });
-        event_loop.dispatch(Some(timeout), &mut compositor)?;
-    }
-}
-
-// REQ-AUTH-001: lock at start and leave Locked only on a verdict that the
-// real authd logic built from a real pwcheck result.
-fn run_authd_seat(control: &Path, broker: Command) -> Result<(), Box<dyn Error>> {
-    let mut event_loop: EventLoop<Compositor> = EventLoop::try_new()?;
-    let handle = event_loop.handle();
-    let mut compositor = Compositor::new_drm(&handle)?;
-    let (_broker, private_channel) = Broker::spawn(broker)?;
-    let mut instance = [0; 16];
-    File::open("/dev/urandom")?.read_exact(&mut instance)?;
-    let mut session = [0; 32];
-    session[..6].copy_from_slice(b"vmauth");
-    let config = Config {
-        instance: InstanceId(instance),
-        session: SessionId(session),
-        jump_threshold: Duration::from_secs(1),
-    };
-    let listener = ListeningSocketSource::new_auto()?;
-    handle.insert_source(listener, |stream, (), compositor| {
-        if let Err(err) = compositor.add_client(stream) {
-            tracing::warn!(%err, "could not attach the VM Wayland client");
-        }
-    })?;
-    let wayland = compositor.poll_fd().try_clone_to_owned()?;
-    handle.insert_source(
-        Generic::new(wayland, Interest::READ, Mode::Edge),
-        |_, _, _| Ok(PostAction::Continue),
-    )?;
-    compositor.enable_session_lock(config, read_lock_clocks(), private_channel)?;
-    let mut marked = None;
-    let mut released = false;
-    let mut changes = 0;
-    let mut relocks = 0;
-    loop {
-        let now = read_lock_clocks();
-        if compositor.session_phase() == Some(Phase::Unlocked)
-            && control.join(format!("lock-{}", relocks + 1)).try_exists()?
-        {
-            relocks += 1;
-            compositor.request_lock(now);
-        }
-        // Stand in for the logind bridge: no sleep is pending in this guest.
-        if !released && let Some(token) = compositor.sleep_hold_token() {
-            released = compositor.end_sleep_hold(now, token);
-        }
-        if let Some((ui, ready)) = compositor.pending_lock_ui()
-            && now.monotonic >= ready
-        {
-            compositor.open_lock_attempt(now, ui);
-        }
-        compositor.dispatch(now.monotonic)?;
-        let phase = compositor.session_phase();
-        if phase != marked {
-            let name = match phase {
-                Some(Phase::Locked) => Some("locked"),
-                Some(Phase::Unlocked) => Some("unlocked"),
-                _ => None,
-            };
-            if let Some(name) = name {
-                changes += 1;
-                fs::write(control.join(format!("phase-{changes}-{name}")), [])?;
-            }
-            marked = phase;
-        }
         let timeout = compositor.next_deadline().map_or(CONTROL_POLL, |deadline| {
             deadline
                 .saturating_sub(read_lock_clocks().monotonic)

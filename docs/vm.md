@@ -65,62 +65,6 @@ does not inspect guest logs or dumps. The harness times out the direct
 probe process; probes must not leave helpers running between cases. This
 interface is only for test probes, not the worker protocol or a memory test.
 
-For a standalone `pwcheck` executable, pass `worker = workerPackage` instead
-of `candidate`. The executable receives the fixture service and user as
-arguments and the connected end of a private Unix stream as stdin. Only the
-binary password frame crosses that stream; the harness keeps the peer open
-and half-closes its write side for complete requests. The transport control
-sends EOF after the worker reads the frame, without inspecting its bytes.
-The VM does not infer when the worker polls for EOF; a deterministic Rust
-socket test delivers EOF at the readiness wait and a second checks timeout
-rather than an immediate nonblocking error when EOF never arrives.
-The executable uses `WorkerOutcome` exit codes, sends the same value as the
-only byte on the stream (a peer that left bytes unread may see a reset
-instead, only for unavailable), and must return before the
-harness's 15-second process limit, including on missing EOF. The transport
-fixture uses a secret-free PAM auth marker: a complete request must trigger
-it, while a malformed frame, truncated frame, second frame or missing EOF
-must not. This checks authentication dispatch, not `pam_start`; the Rust
-worker test records every backend operation. The guest also checks a missing
-service despite a working `other` stack (the marker must remain absent),
-and nominal PAM success without a password prompt. Auth-only controls run on `pamtester` only.
-`vm-pam-oracle` itself does not supply a worker; `vm-pwcheck` runs the same
-cases against the real `skorupa-pwcheck` and its Linux-PAM backend:
-
-```sh
-nix build --no-link .#checks.x86_64-linux.vm-pwcheck --print-build-logs
-```
-
-## pwcheck socket
-
-```sh
-nix build --no-link .#checks.x86_64-linux.vm-pwcheck-socket --print-build-logs
-```
-
-The guest imports `nixosModules.pwcheck` (`lock/nixos/pwcheck.nix`) for the
-synthetic user `probe` and its explicit `skorupa-lock` stack in `/etc/skorupa/pam.d`. As
-`probe`, a correct password gets reply byte 0, a wrong one 1, a malformed
-frame 2, and a correct retry after a denial 0 again; another user cannot
-connect. The test reads the unit's `User`, capability sets and
-`NoNewPrivileges`; it does not inspect the short-lived worker process.
-
-## Lock to unlock through PAM
-
-```sh
-nix build --no-link .#checks.x86_64-linux.vm-authd-session --print-build-logs
-```
-
-The DRM compositor locks at start and sends challenges to
-`skorupa-authd-vm`, which runs the real `Challenges`, `judge` and
-`ask_pwcheck` against the installed `skorupa-pwcheck` socket and the module's
-explicit `skorupa-lock` stack. Until `lock/ui` exists, a guest helper
-writes the frame to a per-attempt connection on `credential.sock`. A wrong
-password yields a denied verdict and the session stays locked; the correct
-password on the next attempt yields a granted verdict and `Unlocked`. After a
-relock, the correct password for an expired account is denied. With the
-expiry lifted but the `pwcheck` socket stopped, it is still denied; it unlocks
-once the socket is back.
-
 ## Session lock
 
 The lock guest uses the DRM compositor with a scripted broker attached through
