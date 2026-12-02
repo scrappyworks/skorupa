@@ -111,10 +111,12 @@ nix build --no-link .#checks.x86_64-linux.vm-authd-session --print-build-logs
 ```
 
 The DRM compositor locks at start and sends challenges to
-`skorupa-authd-vm`, which runs the real `Challenges`, `judge` and
-`ask_pwcheck` against the installed `skorupa-pwcheck` socket and the module's
-explicit `skorupa-lock` stack. Until `lock/ui` exists, a guest helper
-writes the frame to a per-attempt connection on `credential.sock`. A wrong
+the real `skorupa-authd`, which judges against the installed
+`skorupa-pwcheck` socket and the module's explicit `skorupa-lock` stack. A
+gateway between them sends each challenge to `skorupa-authd` with its credential
+channel as a descriptor. Until `lock/ui` exists, a guest helper writes the
+frame to a per-attempt connection on `credential-N.sock` and the gateway
+passes that connection on. A wrong
 password yields a denied verdict and the session stays locked; the correct
 password on the next attempt yields a granted verdict and `Unlocked`. After a
 relock, the correct password for an expired account is denied. With the
