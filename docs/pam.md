@@ -23,6 +23,7 @@ whose `ConversationHandler` the COSMIC locker uses for the same
 | Teardown frees whatever `PAM_CONV` points to, which a module may replace; `pam_end` gets `PAM_SUCCESS` after a lookup; a failed `pam_start` leaks the handler | `5f1fb03` |
 | Invalid `pam_converse` arguments bypass `conversation_failed` | `d0c53fb` |
 | Binary replies and the size table panic on allocation failure | `913fe61` |
+| No way to read stacks from a directory without the system `other` | `f8b05f1` (`Context::new_in_confdir`) |
 
 ## Ownership under `pam_conv(3)`
 
@@ -35,9 +36,13 @@ token. Nothing here holds for other modules or a killed process.
 
 ## Service and user
 
-The service name must be `[a-z0-9-]{1,64}`, not `other`, and present in
-`/etc/pam.d` or `/usr/lib/pam.d`, so a missing stack cannot fall back to
-`other`. The user must be valid UTF-8, which keeps the `PAM_USER` comparison
+`pwcheck` reads stacks only from `/etc/skorupa/pam.d` (`pam_start_confdir`),
+which must not contain `other`. Linux-PAM picks a fallback per management
+group, so with `/etc/pam.d` a stack without `account` lines would run the
+`other` account policy (#140); here `pam_acct_mgmt` fails instead. The
+service name must be `[a-z0-9-]{1,64}`, not `other`, and present in that
+directory. The NixOS module installs an explicit `pam_unix` stack there.
+The user must be valid UTF-8, which keeps the `PAM_USER` comparison
 exact. Authentication and account checks pass `PAM_SILENT` and
 `PAM_DISALLOW_NULL_AUTHTOK`. Policy codes (`AUTH_ERR`, `PERM_DENIED`,
 `USER_UNKNOWN`, `MAXTRIES`, `ACCT_EXPIRED`, `NEW_AUTHTOK_REQD`,
