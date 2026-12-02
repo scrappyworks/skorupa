@@ -7,5 +7,6 @@
 
 pub mod frame_clock;
 pub mod grant;
+pub mod idle;
 pub mod layout;
 pub mod lock;
