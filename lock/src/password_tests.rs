@@ -305,22 +305,26 @@ fn req_auth_003_deadline_reader_preserves_socket_settings() {
 
 #[test]
 fn req_auth_008_password_types_print_no_content() {
-    const CANARY: &[u8] = b"canary-\xff-password";
+    // Invalid and valid UTF-8: a formatter could treat them differently.
+    const CANARIES: [&[u8]; 2] = [b"canary-\xff-password", b"canary-has\xc5\x82o"];
     assert!(!implements_debug!(PasswordBuffer));
     // The guard that borrows the raw frame during I/O.
     assert!(!implements_debug!(super::Wipe<'static>));
     let mut frame = Vec::new();
-    PasswordBuffer::default()
-        .write_to(&mut frame, &Password::new(CANARY).unwrap())
-        .unwrap();
-    let shown = PasswordBuffer::default()
-        .read_with(&mut Cursor::new(&frame), |password| {
-            (format!("{password:?}"), format!("{password:#?}"))
-        })
-        .unwrap();
-    // Exact comparison: a leak as a byte list would hide from a substring test.
-    // `assert!` keeps the operands out of the failure message.
-    assert!(shown.0 == "Password([REDACTED])" && shown.1 == "Password([REDACTED])");
+    for canary in CANARIES {
+        frame.clear();
+        PasswordBuffer::default()
+            .write_to(&mut frame, &Password::new(canary).unwrap())
+            .unwrap();
+        let shown = PasswordBuffer::default()
+            .read_with(&mut Cursor::new(&frame), |password| {
+                (format!("{password:?}"), format!("{password:#?}"))
+            })
+            .unwrap();
+        // Exact comparison: a leak as a byte list would hide from a substring
+        // test. `assert!` keeps the operands out of the failure message.
+        assert!(shown.0 == "Password([REDACTED])" && shown.1 == "Password([REDACTED])");
+    }
     // A frame with trailing bytes fails with a payload-free error.
     frame.push(0);
     let error = PasswordBuffer::default()
