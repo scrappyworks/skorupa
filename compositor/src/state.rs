@@ -231,9 +231,19 @@ impl State {
 
         let mut seats = SeatState::new();
         let mut seat = seats.new_wl_seat(dh, "seat0");
-        // A pinned keymap uses the compiled-in names, not `XKB_DEFAULT_*`.
+        // A pinned keymap names `evdev`/`pc105`/`us` explicitly instead of
+        // relying on libxkbcommon's build defaults, and ignores `XKB_DEFAULT_*`.
+        // libxkbcommon still searches its default include paths, so a user
+        // override of the `us` symbols in `$XDG_CONFIG_HOME/xkb` would apply.
         let (xkb, flags) = if config.pin_keymap {
-            (XkbConfig::default(), xkb::CONTEXT_NO_ENVIRONMENT_NAMES)
+            let pinned = XkbConfig {
+                rules: "evdev",
+                model: "pc105",
+                layout: "us",
+                variant: "",
+                options: None,
+            };
+            (pinned, xkb::CONTEXT_NO_ENVIRONMENT_NAMES)
         } else {
             (XkbConfig::default(), xkb::CONTEXT_NO_FLAGS)
         };
@@ -958,7 +968,7 @@ mod tests {
     #[test]
     fn req_input_007_pinned_keymap_ignores_the_xkb_environment() {
         let test = "state::tests::req_input_007_left_shift_and_left_alt_keycodes";
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", test])
             .env("XKB_DEFAULT_LAYOUT", "us")
             .env("XKB_DEFAULT_VARIANT", "dvorak")
@@ -966,8 +976,22 @@ mod tests {
                 "XKB_DEFAULT_OPTIONS",
                 "altwin:swap_lalt_lwin,shift:both_capslock",
             )
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
             .unwrap();
+        // A child that stalls (for example while reading XKB data) fails the
+        // test instead of hanging it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the keymap child test did not finish within 60 s");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
         // `--exact` with a stale name runs nothing and still exits cleanly.
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && stdout.contains("1 passed"));
