@@ -183,6 +183,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "skorupa-bridge"
+version = "0.0.0"
+dependencies = [
+ "skorupa-protocol",
+]
+
+[[package]]
 name = "skorupa-lock"
 version = "0.0.0"
 dependencies = [
