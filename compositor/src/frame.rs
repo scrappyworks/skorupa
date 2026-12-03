@@ -437,6 +437,7 @@ impl State {
                         sample,
                     );
                     if immediate {
+                        self.note_presented();
                         self.lock_event(LockEvent::FramePresented(content));
                         self.pace(
                             now,
@@ -500,7 +501,7 @@ impl State {
         let protected = content == Content::Protected;
         let force_full_redraw = protected && self.needs_cover_frame();
         let trusted = self.trusted_toplevel();
-        let prepared_with_prompt = trusted.is_some();
+        let prompt = self.trusted_prompt_id();
         if let Backend::Drm(backend) = &mut self.backend {
             if !backend.ready_to_render(content) {
                 return (RenderOutcome::Skipped, false);
@@ -516,6 +517,7 @@ impl State {
                 scene,
                 content,
                 force_full_redraw,
+                prompt,
                 now,
             ) {
                 Ok(prepared) => prepared,
@@ -540,10 +542,11 @@ impl State {
             }
             return (RenderOutcome::Failed, true);
         }
-        // The sample can show a resume: a prompt frame must not carry the
-        // acknowledgement of the fresh lock (REQ-TRUST-017).
-        if prepared_with_prompt
-            && self.trusted_toplevel().is_none()
+        // The sample can show a resume, a retired renderer or its replacement:
+        // a prompt frame must not carry the acknowledgement of a fresh lock nor
+        // stand for another prompt (REQ-TRUST-017).
+        if prompt.is_some()
+            && self.trusted_prompt_id() != prompt
             && let Backend::Drm(backend) = &mut self.backend
         {
             backend.discard_prepared();
@@ -557,6 +560,13 @@ impl State {
         // even when the old and new covers have identical pixels.
         let force_full_redraw = protected && self.needs_cover_frame();
         let trusted = self.trusted_toplevel();
+        let drawn = match &self.backend {
+            Backend::Headless(_) => trusted
+                .is_some()
+                .then(|| self.trusted_prompt_id())
+                .flatten(),
+            Backend::Drm(_) => prompt,
+        };
         let rendered = match &mut self.backend {
             Backend::Headless(backend) => {
                 let placements = if protected { &[][..] } else { &self.placements };
@@ -579,6 +589,7 @@ impl State {
             Ok(frame) => {
                 self.update_primary_scanout_output(&frame.states);
                 if frame.damaged {
+                    self.note_submitted(if protected { drawn } else { None });
                     self.pending_feedback = frame.feedback;
                     (RenderOutcome::Submitted, frame.redraw_needed)
                 } else if force_full_redraw {
@@ -625,6 +636,7 @@ impl State {
         content: Content,
     ) {
         self.timers.cover.recovery_signal(now);
+        self.note_presented();
         // REQ-LOCK-002 uses KMS completion even when the pacer delays client feedback.
         self.lock_event(LockEvent::FramePresented(content));
         self.pace(

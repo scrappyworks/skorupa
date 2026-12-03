@@ -228,8 +228,8 @@ impl Compositor {
         Ok(())
     }
 
-    /// Creates the connection of a trusted renderer such as `lock/ui` and
-    /// returns its peer.
+    /// Creates the connection of a trusted renderer such as `lock/ui` for the
+    /// launch `ui` from [`Self::pending_lock_ui`] and returns its peer.
     ///
     /// Only a connection made here holds the role: the compositor keeps one
     /// end and the launcher must hand the returned end to the renderer by
@@ -239,12 +239,34 @@ impl Compositor {
     ///
     /// # Errors
     ///
-    /// When the socket pair cannot be made or registered with the display.
-    pub fn open_trusted_renderer(&mut self) -> Result<UnixStream, Box<dyn Error>> {
+    /// `InvalidInput` unless `ui` is the launch that runs now: a launcher whose
+    /// launch ended, even by a moment, gets no connection (REQ-TRUST-002).
+    /// Also when the socket pair cannot be made or registered with the display, or
+    /// when the environment asks the backend to trace server protocol traffic,
+    /// which would print the password keys (REQ-AUTH-009). The session then
+    /// stays on the cover.
+    pub fn open_trusted_renderer(&mut self, ui: u32) -> Result<UnixStream, Box<dyn Error>> {
+        if !self
+            .state
+            .session_lock
+            .as_ref()
+            .is_some_and(|session| session.is_current_launch(ui))
+        {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "no such lock UI launch").into(),
+            );
+        }
+        if state::tracing_requested(std::env::var_os("WAYLAND_DEBUG").as_deref()) {
+            return Err("WAYLAND_DEBUG would log credential keys".into());
+        }
         let (ours, theirs) = UnixStream::pair()?;
-        self.display
-            .handle()
-            .insert_client(ours, Arc::new(State::new_trusted_client_state()))?;
+        let data = self.state.new_trusted_client_state();
+        let inserted = self.display.handle().insert_client(ours, Arc::new(data));
+        // The connection it replaces loses the role, so its surface leaves the
+        // cover and the keyboard now, also when registering the new one failed.
+        self.state.sync_trusted_focus();
+        self.state.queue_redraw();
+        inserted?;
         Ok(theirs)
     }
 

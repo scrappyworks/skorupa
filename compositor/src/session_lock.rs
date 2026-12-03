@@ -39,6 +39,9 @@ pub(crate) struct SessionLock {
     // Installed only after both the identifier and the private socket validate.
     session: Option<SessionId>,
     pending_ui: Option<(u32, Duration)>,
+    // The serial of the launch that runs now, from its start until it is stopped
+    // (REQ-TRUST-002). A renderer connection is made for exactly this launch.
+    launch: Option<u32>,
     // Who the reducer last routed input to. Nobody until it says otherwise.
     input: InputMode,
 }
@@ -53,6 +56,7 @@ impl SessionLock {
                 authd: None,
                 session: None,
                 pending_ui: None,
+                launch: None,
                 input: InputMode::Nobody,
             },
             effects,
@@ -99,6 +103,11 @@ impl SessionLock {
         !self.reducer.sleep_held()
     }
 
+    /// The epoch of the lock the reducer is in; a re-lock mints a new one.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.reducer.view().epoch
+    }
+
     pub(crate) const fn hold_token(&self) -> Option<lock::HoldToken> {
         if self.configured() {
             self.reducer.hold_token()
@@ -126,6 +135,11 @@ impl SessionLock {
 
     pub(crate) fn authd_fd(&self) -> Option<BorrowedFd<'_>> {
         self.authd.as_ref().map(|authd| authd.stream.as_fd())
+    }
+
+    /// Whether `ui` names the launch that runs now.
+    pub(crate) fn is_current_launch(&self, ui: u32) -> bool {
+        self.authd.is_some() && self.launch == Some(ui)
     }
 
     pub(crate) const fn pending_ui(&self) -> Option<(u32, Duration)> {
@@ -206,7 +220,11 @@ impl State {
             let now = session.now.monotonic;
             match effect {
                 Effect::RouteInput(mode) => {
+                    let ended = session.input == InputMode::LockUi && mode != InputMode::LockUi;
                     session.input = mode;
+                    if ended {
+                        self.retire_trusted();
+                    }
                     self.set_session_visible(mode == InputMode::Session, now);
                     self.queue_redraw();
                 }
@@ -219,11 +237,18 @@ impl State {
                 }
                 // REQ-TRUST-017: a prompt that waited for the acknowledgement appears.
                 Effect::Unlock { .. } | Effect::LockAcknowledged { .. } => self.queue_redraw(),
+                // REQ-TRUST-002: a renderer connection belongs to one launch. Every
+                // launch end, with or without a successor, revokes the connections
+                // made for it, whether or not the input ever reached them.
                 Effect::StartUi { ui, delay } => {
                     session.pending_ui = Some((ui, session.now.monotonic.saturating_add(delay)));
+                    session.launch = Some(ui);
+                    self.retire_trusted();
                 }
                 Effect::StopUi { .. } => {
                     session.pending_ui = None;
+                    session.launch = None;
+                    self.retire_trusted();
                 }
                 Effect::SendChallenge { binding, .. } => {
                     channel_failed |= session.send_challenge(binding).is_err();
@@ -239,6 +264,8 @@ impl State {
                 | Effect::ReleaseSleepInhibitor { .. } => {}
             }
         }
+        // REQ-TRUST-018: whatever the reducer decided, the seat follows it.
+        self.sync_trusted_focus();
         if channel_failed {
             self.disconnect_authd();
         }
