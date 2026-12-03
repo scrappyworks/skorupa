@@ -1,4 +1,4 @@
-"""Talk to the activated pwcheck socket as the session user (REQ-AUTH-006)."""
+"""Talk to the activated pwcheck socket as its client account (REQ-AUTH-006, REQ-AUTH-021)."""
 
 import os
 import secrets
@@ -45,11 +45,13 @@ def ask(uid: int, payload: bytes) -> bytes:
 password = secrets.token_hex(16).encode()
 subprocess.run(["chpasswd"], input=b"probe:" + password + b"\n", check=True)
 
+# The checked account `probe` (1000) is not the client; `broker` (1002) is.
 cases = [
-    ("correct password", 1000, frame(password), b"r\x00"),
-    ("wrong password", 1000, frame(password + b"0"), b"r\x01"),
-    ("malformed frame", 1000, b"\x03\0\0\0\x01\x03\0", b"r\x02"),
-    ("retry after denial", 1000, frame(password), b"r\x00"),
+    ("correct password", 1002, frame(password), b"r\x00"),
+    ("wrong password", 1002, frame(password + b"0"), b"r\x01"),
+    ("malformed frame", 1002, b"\x03\0\0\0\x01\x03\0", b"r\x02"),
+    ("retry after denial", 1002, frame(password), b"r\x00"),
+    ("checked account", 1000, frame(password), b"p"),
     ("other user", 1001, frame(password), b"p"),
 ]
 for label, uid, payload, expected in cases:

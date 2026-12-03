@@ -1,7 +1,7 @@
 # Lock to unlock through the real compositor lock, the authd process, pwcheck and
-# Linux-PAM (REQ-AUTH-001, REQ-AUTH-003, REQ-AUTH-005, REQ-AUTH-018, REQ-AUTH-020). A guest helper stands
-# in for `lock/ui` on the credential channel.
-{ pkgs, compositor, authd, worker }:
+# Linux-PAM (REQ-AUTH-001, REQ-AUTH-003, REQ-AUTH-005, REQ-AUTH-010, REQ-AUTH-018, REQ-AUTH-020, REQ-AUTH-021). A guest
+# helper stands in for `lock/ui` on the credential channel.
+{ pkgs, compositor, authd, seat, worker }:
 
 let
   control = "/run/skorupa-lock-vm";
@@ -17,12 +17,17 @@ pkgs.testers.runNixOSTest {
   globalTimeout = 480;
 
   nodes.machine = { pkgs, ... }: {
-    imports = [ ../../lock/nixos/pwcheck.nix ];
+    imports = [ ../../lock/nixos/pwcheck.nix ../../lock/nixos/authd.nix ];
     users.users.alice = { isNormalUser = true; uid = 1000; };
     services.getty.autologinUser = "alice";
     services.skorupa-pwcheck = {
       enable = true;
       package = worker;
+      user = "alice";
+    };
+    services.skorupa-authd = {
+      enable = true;
+      package = authd;
       user = "alice";
     };
     hardware.graphics.enable = true;
@@ -38,13 +43,15 @@ pkgs.testers.runNixOSTest {
         export LIBSEAT_BACKEND=logind LIBGL_ALWAYS_SOFTWARE=1
         export LD_LIBRARY_PATH=${pkgs.libglvnd}/lib:/run/opengl-driver/lib
         exec systemd-cat --identifier=skorupa ${compositor}/bin/skorupa-lock-vm \
-          authd-seat ${control} ${pkgs.lib.getExe authd}
+          authd-seat ${control} ${pkgs.lib.getExe seat}
       fi
     '';
   };
 
   testScript = ''
+    import shlex
     control = "${control}"
+    machine.wait_for_unit("sockets.target")
     machine.succeed("skorupa-vm-credential set")
     machine.wait_for_file(f"{control}/phase-1-locked")
 
@@ -108,6 +115,26 @@ pkgs.testers.runNixOSTest {
         machine.succeed("skorupa-vm-credential send correct 7")
         machine.wait_for_file(f"{control}/verdict-7-granted")
         machine.wait_for_file(f"{control}/phase-6-unlocked")
+
+    with subtest("the session account cannot ask pwcheck itself"):
+        probe = (
+            "import socket\n"
+            "try:\n"
+            "    socket.socket(socket.AF_UNIX).connect('/run/skorupa-pwcheck.sock')\n"
+            "    print('connected')\n"
+            "except PermissionError:\n"
+            "    print('refused')\n"
+        )
+        machine.succeed(f"printf %s {shlex.quote(probe)} > /tmp/probe.py")
+        out = machine.succeed("su alice -s ${pkgs.python3}/bin/python -c 'exec(open(\"/tmp/probe.py\").read())'")
+        assert out.strip() == "refused", out
+
+    with subtest("the broker runs as its own account with no network or capabilities"):
+        machine.wait_until_succeeds("pgrep -u skorupa-authd -x skorupa-authd")
+        pid = machine.succeed("pgrep -u skorupa-authd -x skorupa-authd").split()[0]
+        assert machine.succeed(f"stat -c %U /proc/{pid}").strip() == "skorupa-authd"
+        assert int(machine.succeed(f"awk '/CapEff/ {{print $2}}' /proc/{pid}/status"), 16) == 0
+        assert machine.succeed(f"awk 'NR>2 {{print $1}}' /proc/{pid}/net/dev").split() == ["lo:"]
 
     with subtest("the password appears in no log, argument, environment or file"):
         # The scan must see a planted copy, or a clean result proves nothing.

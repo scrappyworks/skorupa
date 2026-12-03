@@ -1,12 +1,12 @@
 //! VM gateway between the compositor and the real `skorupa-authd`
 //! (REQ-AUTH-018, REQ-AUTH-020).
 //!
-//! Usage: `skorupa-authd-vm-gateway AUTHD CONTROL` with the compositor's
-//! private channel on stdin and stdout. It starts `AUTHD` on a private
-//! connection and relays challenges and verdicts. Until `lock/ui` exists, the
+//! Usage: `skorupa-authd-vm-gateway SOCKET CONTROL` with the compositor's
+//! private channel on stdin and stdout. It connects to the activated authd
+//! `SOCKET` and relays challenges and verdicts. Until `lock/ui` exists, the
 //! credential channel for attempt N is the one connection accepted on
 //! `CONTROL/credential-N.sock`, an endpoint that exists only while that
-//! attempt waits for it. The gateway sends that connection to `AUTHD` with the
+//! attempt waits for it. The gateway sends that connection to authd with the
 //! challenge, as the compositor will send the channel it gives `lock/ui`.
 
 use std::error::Error;
@@ -15,7 +15,6 @@ use std::io::{self, IoSlice, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -31,27 +30,11 @@ const ATTEMPT_LIMIT: Duration = Duration::from_secs(25);
 /// `authd` answers within its own 25 s limit; this covers its exchange.
 const VERDICT_LIMIT: Duration = Duration::from_secs(28);
 
-/// Stops `authd` with the gateway.
-struct Authd(Child);
-
-impl Drop for Authd {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1);
-    let authd = args.next().ok_or("expected AUTHD")?;
+    let socket = args.next().ok_or("expected SOCKET")?;
     let control = PathBuf::from(args.next().ok_or("expected CONTROL")?);
-    let (ours, theirs) = UnixStream::pair()?;
-    let _authd = Authd(
-        Command::new(authd)
-            .stdin(Stdio::from(std::os::fd::OwnedFd::from(theirs)))
-            .stdout(Stdio::null())
-            .spawn()?,
-    );
+    let ours = UnixStream::connect(socket)?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut number = 0;

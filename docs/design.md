@@ -22,7 +22,7 @@ Out of scope: NVIDIA, several GPUs, several screens at once, X11 and XWayland, f
 | --- | --- | --- | --- |
 | `compositor` | DRM master and input devices through logind | windows, grants, lock state, reserved strip, trusted input routing | passwords at rest, text rendering of prompts, `exec` |
 | `lock/ui` | trusted-renderer role, no lock object | draws password and consent prompts, one fresh process per prompt | deciding anything |
-| `lock/authd` | user | the one-use unlock verdict for an epoch and attempt | GUI, network, D-Bus |
+| `lock/authd` | its own account, socket-activated, no capabilities | the one-use unlock verdict for an epoch and attempt; the only client of `pwcheck`; its socket is open to the session account, so a process of that account can start a broker of its own and guess passwords without the compositor's attempt rules (it cannot unlock: verdicts count only on the compositor's own connection), until the launcher passes the compositor a private descriptor `[open]` | GUI, network, D-Bus |
 | `lock/pwcheck` | root without capabilities, socket-activated | one `pam_authenticate` plus `pam_acct_mgmt` | state between calls |
 | `lock/bridge` | user | logind and polkit on D-Bus | unlock authority |
 | `shell` | panel role | panel, launcher, notifications, built-in widgets | passwords, screen pixels |
