@@ -109,7 +109,8 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the password appears in no log, argument, environment or file"):
         # The scan must see a planted copy, or a clean result proves nothing.
-        machine.succeed("(env PLANTED=$(cat /run/skorupa-vm-password) sleep 60 >/dev/null 2>&1 &)")
+        # An assignment prefix puts it in the environment only, never in argv.
+        machine.succeed('(PLANTED="$(cat /run/skorupa-vm-password)" sleep 60 >/dev/null 2>&1 &)')
         machine.wait_until_succeeds("pgrep -x sleep")
         status, report = machine.execute("skorupa-vm-canary-scan")
         assert status == 1 and "/environ" in report, "the scan missed the planted copy"

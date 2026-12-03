@@ -4,6 +4,10 @@ Looks for the password stored by `authd-credential.py` in the journal, in the
 arguments and environment of every process, and in files that processes and
 tests leave behind. Prints only where it found a match, never the password.
 Exit status 1 means a match.
+
+The scan sees what is left after the unlock: surviving processes, the journal
+and files. A helper that received the password in its arguments and exited
+before the scan leaves no trace here.
 """
 
 import os
@@ -13,7 +17,18 @@ import sys
 
 STORE = Path("/run/skorupa-vm-password")
 ROOTS = ["/run", "/tmp", "/var/tmp", "/var/log", "/var/lib/systemd", "/home", "/root"]
-MAX_FILE = 16 * 1024 * 1024
+CHUNK = 1 << 20
+
+
+def contains(stream, needle: bytes) -> bool:
+    # Read in bounded chunks and keep a tail, so a file of any size is read
+    # whole and a match that spans two chunks is still found.
+    tail = b""
+    while chunk := stream.read(CHUNK):
+        if needle in tail + chunk:
+            return True
+        tail = chunk[-len(needle) :]
+    return False
 
 
 def hits(needle: bytes):
@@ -22,11 +37,10 @@ def hits(needle: bytes):
     with subprocess.Popen(
         ["journalctl", "--no-pager", "-o", "export", "--all"], stdout=subprocess.PIPE
     ) as journal:
-        tail = b""
-        found = False
-        while chunk := journal.stdout.read(1 << 20):
-            found = found or needle in tail + chunk
-            tail = chunk[-len(needle) :]
+        found = contains(journal.stdout, needle)
+        # Drain the rest so journalctl exits normally.
+        while journal.stdout.read(CHUNK):
+            pass
     if journal.returncode != 0:
         raise SystemExit("journalctl failed")
     if found:
@@ -55,10 +69,17 @@ def hits(needle: bytes):
                 if path == STORE or path.is_symlink() or not path.is_file():
                     continue
                 try:
-                    if path.stat().st_size <= MAX_FILE and needle in path.read_bytes():
-                        yield os.fspath(path)
+                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 except OSError:
                     continue
+                with os.fdopen(fd, "rb") as stream:
+                    if not os.path.isfile(f"/proc/self/fd/{fd}"):
+                        continue
+                    try:
+                        if contains(stream, needle):
+                            yield os.fspath(path)
+                    except OSError:
+                        continue
 
 
 found = list(hits(STORE.read_bytes()))
