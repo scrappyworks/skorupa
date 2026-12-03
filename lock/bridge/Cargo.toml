@@ -10,6 +10,11 @@ publish.workspace = true
 
 [dependencies]
 skorupa-protocol = { path = "../../protocol" }
+# REQ-DEP-006: rustix 1.1.6 from crates.io (github.com/bytecodealliance/rustix),
+# Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT; `cargo deny check advisories` was
+# clean on 2026-12-03; it adds no locked package, the workspace already resolves it.
+# Descriptor store (`sendmsg`); safe in rustix, already in the lock tree.
+rustix = { version = "1.1.6", default-features = false, features = ["net", "std"] }
 # D-Bus for logind and polkit. Pure Rust, its own single-thread runtime, no tokio
 # (REQ-DEP-011); `serde` and the proc macros come with it.
 # REQ-DEP-006: zbus 6.6.0 from crates.io (github.com/z-galaxy/zbus), MIT. `cargo deny
