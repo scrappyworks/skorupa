@@ -127,10 +127,13 @@ stateDiagram-v2
   connection (user id and process) still equal those recorded then; any other caller is declined
   before a slot or a helper connection is used. The cookie is polkit's secret for the request: it
   stays out of logs, `Debug` output and the prompt text, and is sent only to the helper and in the
-  descriptor handoff. Before the compositor passes a descriptor on, it checks the peer of the
-  stream with `SO_PEERPIDFD`: the peer's cgroup must be an instance of polkit's helper unit
-  (`polkit-agent-helper@.service`), so a bridge cannot name another process as the recipient of the
-  password; a descriptor that fails the check is closed and the request is failed. The polkit
+  descriptor handoff. Before the compositor passes a descriptor on, it checks what the stream is
+  connected to, so a bridge cannot name another process as the recipient of the password: the
+  stream's peer address (`getpeername`) must be the path of polkit's helper socket unit, and the
+  peer credentials (`SO_PEERCRED`) must be those of the listener, the service manager running as
+  root. The helper's own cgroup cannot be checked: with socket activation the peer of a connected
+  stream is the process that listened, not the helper instance that accepted it. A descriptor that
+  fails the check is closed and the request is failed. The polkit
   handoff (descriptor, cookie, action id and message of up to 256 bytes) uses its own bounded
   channel with descriptor passing, apart from the 64-byte logind channel of REQ-PROTO-015 and from
   the unlock control channel; their decoders stay disjoint. The stock helper copies the password
