@@ -2152,10 +2152,13 @@ fn idle_fixture() -> (Fixture, UnixStream) {
     );
     let challenge = open_attempt(&mut fixture, &mut peer);
     send_verdict(&mut peer, challenge);
+    // The session unlocks when the compositor reads the verdict, before the
+    // next frame, and the idle timer restarts at that moment.
+    let verdict_at = fixture.now;
     fixture.advance_to(fixture.now + HZ_60);
     assert_eq!(fixture.compositor.session_phase(), Some(Phase::Unlocked));
     // The idle deadline alone wakes the compositor.
-    assert_eq!(fixture.compositor.next_deadline(), Some(fixture.now + IDLE));
+    assert_eq!(fixture.compositor.next_deadline(), Some(verdict_at + IDLE));
     (fixture, peer)
 }
 
