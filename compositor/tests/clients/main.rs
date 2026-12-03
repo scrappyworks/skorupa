@@ -2957,3 +2957,81 @@ fn req_trust_002_a_renderer_that_never_mapped_is_retired_with_its_attempt() {
     fixture.sync(&mut late);
     assert!(!late.data.keys.contains(&Key::Enter));
 }
+
+#[test]
+fn req_lock_014_trusted_renderer_crash_falls_back_to_the_cover_and_can_be_replaced() {
+    const XKB_A: u32 = 38;
+    let mut fixture = Fixture::new(config());
+    let (mut app, mut ui, mut broker) = locked_prompt(&mut fixture);
+    let (serial, _) = fixture.compositor.pending_lock_ui().unwrap();
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), BLUE);
+
+    // The process dies without a word and its launcher reports the exit.
+    // The session stays locked on the cover.
+    ui.data.keys.clear();
+    drop(ui);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.compositor.session_phase(), Some(Phase::Locked));
+    assert_eq!(fixture.color(), 0xff00_0000);
+    let exited = fixture.now;
+    fixture
+        .compositor
+        .lock_ui_exited(lock_clocks(exited), serial);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), 0xff00_0000);
+    // No key reaches the ordinary client while only the cover remains.
+    fixture
+        .compositor
+        .key_at(XKB_A, true, lock_clocks(fixture.now));
+    fixture.sync(&mut app);
+    assert!(!app.data.keys.iter().any(|k| matches!(k, Key::Press { .. })));
+
+    // The replacement starts only after the backoff and takes the freed slot.
+    let (replacement, ready) = fixture.compositor.pending_lock_ui().unwrap();
+    assert_ne!(replacement, serial);
+    assert_eq!(ready, exited + lock::UI_BACKOFF_BASE);
+    // Asked a moment early, the adapter keeps the attempt pending.
+    fixture.compositor.open_lock_attempt(
+        lock_clocks(ready.saturating_sub(Duration::from_millis(1))),
+        replacement,
+    );
+    assert_eq!(
+        fixture.compositor.pending_lock_ui(),
+        Some((replacement, ready))
+    );
+    fixture.advance_to(ready);
+    let mut next = fixture.connect_trusted();
+    let prompt = next.create_window();
+    fixture.sync(&mut next);
+    let buffer = next.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, GREEN);
+    next.commit(&prompt, Some(&buffer));
+    fixture.sync(&mut next);
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), GREEN);
+    assert!(next.protocol_error().is_none());
+}
+
+#[test]
+fn req_lock_014_an_unmapped_prompt_gives_way_to_the_cover() {
+    let mut fixture = Fixture::new(config());
+    let mut broker = lock_and_start_ui(&mut fixture);
+    let mut ui = fixture.connect_trusted();
+    let prompt = ui.create_window();
+    fixture.sync(&mut ui);
+    let buffer = ui.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, BLUE);
+    ui.commit(&prompt, Some(&buffer));
+    fixture.sync(&mut ui);
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), BLUE);
+
+    // The renderer withdraws its buffer and stays connected.
+    prompt.surface.attach(None, 0, 0);
+    prompt.surface.commit();
+    fixture.exchange(&mut ui);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), 0xff00_0000);
+}

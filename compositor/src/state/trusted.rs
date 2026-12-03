@@ -124,6 +124,7 @@ impl State {
     /// Handles a commit of the role's toplevel. Returns false for other surfaces.
     pub(super) fn commit_trusted(&mut self, surface: &WlSurface) -> bool {
         let size = self.output_size();
+        let was_visible = self.trusted_toplevel().is_some();
         let Some(ui) = self
             .trusted_ui
             .as_mut()
@@ -142,7 +143,8 @@ impl State {
                 .with_pending_state(|state| state.size = Some(size));
             admission::send_configure(&ui.toplevel);
         }
-        if self.trusted_toplevel().is_some() {
+        // An unmapped prompt must give way to the cover as well.
+        if was_visible || self.trusted_toplevel().is_some() {
             self.queue_redraw();
         }
         self.sync_trusted_focus();
