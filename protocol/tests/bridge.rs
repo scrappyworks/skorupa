@@ -148,3 +148,74 @@ fn req_proto_014_bridge_short_buffer_stays_untouched() {
         assert_eq!(out, [0x73; MAX_FRAME_LEN]);
     }
 }
+
+#[test]
+fn req_proto_011_every_bridge_frame_is_refused_when_cut_or_misrouted() {
+    let mut out = [0; MAX_FRAME_LEN];
+    let reports = [
+        Report::SleepOver { token: TOKEN },
+        Report::PrepareForSleep { nonce: NONCE },
+        Report::LockRequested,
+        Report::LogindUnlock,
+    ];
+    let orders = [
+        Order::OfferSleepHold(TOKEN),
+        Order::ReleaseSleepInhibitor {
+            nonce: NONCE,
+            token: TOKEN,
+        },
+        Order::LockAcknowledged {
+            epoch: LockEpoch(NONCE),
+        },
+    ];
+    let mut frames = Vec::new();
+    for report in reports {
+        let n = report.encode(&mut out).unwrap();
+        frames.push((true, out[..n].to_vec()));
+    }
+    for order in orders {
+        let n = order.encode(&mut out).unwrap();
+        frames.push((false, out[..n].to_vec()));
+    }
+    let verdict = include_bytes!("../../fuzz/seeds/decode/verdict-granted");
+    for (is_report, frame) in frames {
+        let kind = frame[5];
+        for cut in 0..frame.len() {
+            let needed = Error::Truncated(if cut < 4 { 4 } else { frame.len() });
+            let (report, order) = (Report::decode(&frame[..cut]), Order::decode(&frame[..cut]));
+            assert_eq!(
+                if is_report { report.err() } else { order.err() },
+                Some(needed)
+            );
+        }
+        let wrong = if is_report {
+            Order::decode(&frame).err()
+        } else {
+            Report::decode(&frame).err()
+        };
+        assert_eq!(wrong, Some(Error::UnknownKind(kind)));
+        assert_eq!(
+            skorupa_protocol::decode(&frame),
+            Err(skorupa_protocol::DecodeError::UnknownKind { found: kind })
+        );
+    }
+    // A verdict is neither a report nor an order.
+    assert_eq!(Order::decode(verdict), Err(Error::UnknownKind(1)));
+}
+
+#[test]
+fn req_proto_015_the_zero_payload_reports_are_seeded_and_decode_whole() {
+    let seeds = [
+        (
+            &include_bytes!("../../fuzz/seeds/bridge/lock-requested")[..],
+            Report::LockRequested,
+        ),
+        (
+            &include_bytes!("../../fuzz/seeds/bridge/logind-unlock")[..],
+            Report::LogindUnlock,
+        ),
+    ];
+    for (seed, report) in seeds {
+        assert_eq!(Report::decode(seed), Ok((report, seed.len())));
+    }
+}
