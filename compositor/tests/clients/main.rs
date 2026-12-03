@@ -7,15 +7,14 @@
 
 mod client;
 
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-use std::time::Duration;
-
-use client::{Client, Key, Presented, Window};
+use client::{Client, Configure, Key, Presented, Window};
 use skorupa_compositor::core::idle::Timeout;
 use skorupa_compositor::core::lock::{self, Clocks, Phase};
 use skorupa_compositor::protocol::{self, Challenge, LockEpoch, Message, Outcome};
 use skorupa_compositor::{Compositor, Config};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
 use wayland_client::protocol::wl_shm::Format;
 use wayland_protocols::xdg::shell::client::xdg_toplevel;
 
@@ -72,6 +71,16 @@ impl Fixture {
         self.compositor.add_client(ours).unwrap();
         let mut client = Client::new(theirs);
         // The registry, then the globals, then what they create (the keyboard).
+        for _ in 0..3 {
+            self.sync(&mut client);
+        }
+        client
+    }
+
+    /// A connection made with the trusted-renderer role.
+    fn connect_trusted(&mut self) -> Client {
+        let theirs = self.compositor.open_trusted_renderer().unwrap();
+        let mut client = Client::new(theirs);
         for _ in 0..3 {
             self.sync(&mut client);
         }
@@ -2465,4 +2474,57 @@ fn req_layout_008_headless_output_must_fit_the_layout() {
         })
         .is_ok()
     );
+}
+
+#[test]
+fn req_trust_016_trusted_toplevel_stays_outside_layout_and_focus() {
+    let mut fixture = Fixture::new(config());
+    let mut app = fixture.connect();
+    let _window = fixture.map(&mut app, RED);
+    let keys = app.data.keys.clone();
+
+    let mut ui = fixture.connect_trusted();
+    let prompt = fixture.map(&mut ui, BLUE);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    fixture.sync(&mut app);
+    fixture.sync(&mut ui);
+    assert_eq!(ui.data.configures[0].size, (WIDTH, HEIGHT));
+    assert!(!ui.data.configures.iter().any(Configure::activated));
+    assert_eq!(fixture.color(), RED);
+    assert_eq!(app.data.keys, keys);
+    assert!(ui.protocol_error().is_none());
+
+    // The role has one toplevel; a second one is refused.
+    let _second = ui.create_window();
+    fixture.exchange(&mut ui);
+    assert!(ui.protocol_error().is_some());
+    drop(prompt);
+}
+
+#[test]
+fn req_trust_016_unmapping_the_trusted_toplevel_waits_for_the_remap_commit() {
+    let mut fixture = Fixture::new(config());
+    let mut ui = fixture.connect_trusted();
+    let prompt = fixture.map(&mut ui, BLUE);
+    let configures = ui.data.configures.len();
+    prompt.surface.attach(None, 0, 0);
+    prompt.surface.commit();
+    fixture.sync(&mut ui);
+    assert_eq!(ui.data.configures.len(), configures);
+    prompt.surface.commit();
+    fixture.sync(&mut ui);
+    assert_eq!(ui.data.configures.len(), configures + 1);
+}
+
+#[test]
+fn req_trust_016_a_replacement_is_admitted_in_the_batch_that_sees_the_old_eof() {
+    let mut fixture = Fixture::new(config());
+    let mut old = fixture.connect_trusted();
+    let _prompt = fixture.map(&mut old, BLUE);
+    let mut next = fixture.connect_trusted();
+    drop(old);
+    let _replacement = next.create_window();
+    // One dispatch reads the old end-of-file and the new request together.
+    fixture.sync(&mut next);
+    assert!(next.protocol_error().is_none());
 }
