@@ -135,6 +135,72 @@ fn req_auth_005_an_other_stack_in_the_directory_refuses_every_service() {
 }
 
 #[test]
+fn req_auth_014_prompt_and_message_text_never_changes_the_outcome() {
+    // Text is localized and module-defined: empty, English, Polish, very long.
+    let long = std::ffi::CString::new("p".repeat(4096)).unwrap();
+    let texts = [c"", c"Password: ", c"Has\xc5\x82o: ", long.as_c_str()];
+    let outcomes: Vec<_> = texts
+        .iter()
+        .map(|text| {
+            let policy = Conversation::default();
+            let mut handler = handler(&policy);
+            let authentication = policy.begin_authentication().unwrap();
+            handler.text_info(text);
+            handler.error_msg(text);
+            // Compare the reply in place and keep only the verdict, so a
+            // failed assertion never prints the fixture password.
+            let hidden = handler
+                .prompt_echo_off(text)
+                .map(|reply| zeroize::Zeroizing::new(reply.into_bytes()).as_slice() == SECRET);
+            let accepted = authentication.complete() && policy.permits_acceptance();
+            // A visible prompt is refused and latches failure whatever it says.
+            let other = Conversation::default();
+            let _authentication = other.begin_authentication().unwrap();
+            let refused = self::handler(&other).prompt_echo_on(text);
+            (hidden, accepted, refused, other.failed())
+        })
+        .collect();
+    assert_eq!(
+        outcomes[0],
+        (Ok(true), true, Err(ErrorCode::CONV_ERR), true)
+    );
+    assert!(outcomes.iter().all(|outcome| *outcome == outcomes[0]));
+}
+
+const WALL_CLOCK: [&str; 8] = [
+    "SystemTime",
+    "UNIX_EPOCH",
+    "chrono::",
+    "OffsetDateTime",
+    "ClockId::Realtime",
+    "CLOCK_REALTIME",
+    "gettimeofday",
+    "Utc::now",
+];
+
+#[test]
+fn req_auth_014_no_decision_code_reads_the_wall_clock() {
+    let sources = [
+        include_str!("native.rs"),
+        include_str!("transaction.rs"),
+        include_str!("worker.rs"),
+        include_str!("conversation.rs"),
+        include_str!("../authd.rs"),
+        include_str!("../authd/challenge.rs"),
+        // The kernel timer clock of credential reads, and the worker entry.
+        include_str!("../password/deadline.rs"),
+        // The credential read that arms that deadline.
+        include_str!("../password.rs"),
+        include_str!("../bin/skorupa-pwcheck.rs"),
+    ];
+    for source in sources {
+        for forbidden in WALL_CLOCK {
+            assert!(!source.contains(forbidden), "{forbidden}");
+        }
+    }
+}
+
+#[test]
 fn req_auth_008_pam_conversation_types_print_no_content() {
     // The handler holds the password and the transaction holds the handler.
     assert!(!implements_debug!(Handler<'static>));

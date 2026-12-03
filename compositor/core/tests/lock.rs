@@ -48,10 +48,14 @@ struct Rig {
 impl Rig {
     /// A new instance: `Locking`, and held until the bridge reports.
     fn start() -> Self {
-        let state = State::start(CONFIG, BOOT).0;
+        Self::start_at(BOOT)
+    }
+
+    fn start_at(boot: Clocks) -> Self {
+        let state = State::start(CONFIG, boot).0;
         Self {
             state,
-            now: BOOT,
+            now: boot,
             ui: 0,
         }
     }
@@ -551,6 +555,65 @@ fn req_auth_001_matching_verdict_unlocks_exactly_once() {
     rig.open_attempt();
     assert_eq!(rig.verdict(binding, Outcome::Granted), []);
     assert_eq!(rig.state.phase(), Phase::Locked);
+}
+
+/// REQ-AUTH-014: time is data. The same events at a clock origin years apart
+/// give the same effects, so the decision does not read the wall clock.
+#[test]
+fn req_auth_014_the_decision_does_not_depend_on_the_clock_origin() {
+    fn run(origin: Duration, wait: Duration) -> (Vec<Vec<Effect>>, Phase) {
+        let mut rig = Rig::start_at(Clocks::exact(origin, origin));
+        let mut trace = vec![rig.present(Content::Protected), rig.bridge_report()];
+        let binding = rig.open_attempt();
+        // The verdict comes `wait` after the attempt opened.
+        rig.now.monotonic += wait;
+        rig.now.boottime += wait;
+        trace.push(rig.verdict(binding, Outcome::Granted));
+        (trace, rig.state.phase())
+    }
+    let edge = Duration::from_millis(10);
+    let before = ATTEMPT_TIMEOUT.checked_sub(edge).unwrap();
+    for wait in [Duration::ZERO, before, ATTEMPT_TIMEOUT + edge] {
+        let (early, phase) = run(Duration::from_secs(100), wait);
+        for origin in [Duration::ZERO, Duration::from_secs(4_000_000_000)] {
+            assert_eq!(
+                run(origin, wait),
+                (early.clone(), phase),
+                "{origin:?} {wait:?}"
+            );
+        }
+    }
+    // The edges differ from each other, so the loop tests the deadline.
+    assert_eq!(run(Duration::ZERO, before).1, Phase::Unlocked);
+    assert_eq!(run(Duration::ZERO, ATTEMPT_TIMEOUT + edge).1, Phase::Locked);
+}
+
+/// REQ-AUTH-014: the reducer and the code that reads its clocks name no
+/// wall clock. Monotonic and boot time are the only clocks it is given.
+#[test]
+fn req_auth_014_the_lock_path_reads_no_wall_clock() {
+    // Path-qualified spellings, so that a word such as "synchronous" in a
+    // comment does not match. lib.rs supplies the clock sampler of verdict
+    // dispatch.
+    let sources = [
+        include_str!("../src/lock.rs"),
+        include_str!("../../src/session_lock.rs"),
+        include_str!("../../src/lib.rs"),
+    ];
+    for source in sources {
+        for name in [
+            "SystemTime",
+            "UNIX_EPOCH",
+            "chrono::",
+            "OffsetDateTime",
+            "ClockId::Realtime",
+            "CLOCK_REALTIME",
+            "gettimeofday",
+            "Utc::now",
+        ] {
+            assert!(!source.contains(name), "{name}");
+        }
+    }
 }
 
 /// REQ-AUTH-001: instance and session are separate fields here although the
