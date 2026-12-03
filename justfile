@@ -64,7 +64,7 @@ dep-gate:
 # `authd` links no D-Bus, network or GUI crate (REQ-AUTH-010).
 authd-deps:
     python3 -B scripts/test_authd_deps.py
-    python3 -B scripts/authd-deps.py
+    python3 -B scripts/authd-deps.py --root .
 
 # Advisories, licenses, bans and sources for each lockfile. Fetches the RustSec database.
 deny:

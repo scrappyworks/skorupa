@@ -80,6 +80,8 @@
           ./Cargo.lock
           ./scripts
           (lib.fileset.fileFilter (file: file.hasExt "rs") ./.)
+          # What `authd-deps` checks for replaced crates and path crates.
+          (lib.fileset.fileFilter (file: file.name == "Cargo.toml" || file.name == "config.toml" || file.name == "config") ./.)
           ./docs/requirements.md
           quintFiles
           (lib.fileset.fileFilter (file: file.hasExt "py") ./tests/vm)
@@ -344,7 +346,7 @@
 
         authd-deps = script "authd-deps" [ pkgs.python3 ] ''
           python3 -B scripts/test_authd_deps.py
-          python3 -B scripts/authd-deps.py
+          python3 -B scripts/authd-deps.py --root .
         '';
         budget = script "budget" [ pkgs.python3 pkgs.tokei ] "python3 -B scripts/budget.py";
         req-lint = script "req-lint" [ pkgs.python3 ] ''
