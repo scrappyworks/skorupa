@@ -293,7 +293,8 @@ module lock {
 
   // ------------------------------------------------- compositor: lock, frames
 
-  /// Lock request from a shortcut, idle timer or logind Lock. REQ-LOCK-007.
+  /// Lock request from a shortcut, idle timer or logind Lock. REQ-LOCK-004,
+  /// REQ-LOCK-007. Sleep preparation is `compRecvSleepReq`.
   action compLock = all {
     clockOk,
     comp.phase == Unlocked,
@@ -1262,7 +1263,8 @@ module lock {
 
   // -------------------------------------------------------------- invariants
 
-  /// A (REQ-AUTH-001): every unlock was caused by a positive authd
+  /// A (REQ-AUTH-001, REQ-LOCK-004): no event but a verdict leaves the lock;
+  /// every unlock was caused by a positive authd
   /// verdict for the instance, epoch and open attempt current at that moment.
   val propA_verdict = not(gh.badUnlock)
 
