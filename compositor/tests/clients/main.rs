@@ -35,6 +35,7 @@ fn config() -> Config {
     Config {
         output_size: (WIDTH, HEIGHT),
         max_buffer_size: (WIDTH, HEIGHT),
+        pin_keymap: true,
         ..Config::default()
     }
 }

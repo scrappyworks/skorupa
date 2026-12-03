@@ -258,6 +258,7 @@ Every row must end in a locked session and none in an unlocked one. One row stat
 | REQ-INPUT-004 | Compositor shortcuts must be handled before client delivery and must never be delivered to a client. | Clients must not see or swallow them. | A bound key combination reaches no client. | client | v1 | D |
 | REQ-INPUT-005 | Attaching and detaching input devices must work at any time, including while locked and across suspend. | The Z13 keyboard is detachable. | Hotplug during lock and after resume leaves all devices working. | vm, hw | v1 | R1, G |
 | REQ-INPUT-006 | Touch, touchpad gestures and keyboard must all work on the three target laptops. | These are the input devices in use. | The hardware checklist passes on each laptop. | hw | v1 | B |
+| REQ-INPUT-007 | Compositor tests that send keycodes must pin the keymap and must not read `XKB_DEFAULT_*`. | A layout-specific keycode otherwise makes a test pass on one machine and fail on another. | The `client` and `state` key tests pass under `XKB_DEFAULT_LAYOUT=dvorak` and `ru`. | client, unit | v1 | G |
 
 ## UX: parity with niri
 

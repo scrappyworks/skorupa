@@ -23,7 +23,9 @@ use smithay::backend::renderer::utils::{
 };
 use smithay::backend::renderer::{ImportMemWl, buffer_dimensions};
 use smithay::desktop::utils::{OutputPresentationFeedback, output_update};
-use smithay::input::keyboard::{FilterResult, KeyboardSource, ModifiersState, XkbConfig, keysyms};
+use smithay::input::keyboard::{
+    FilterResult, KeyboardSource, ModifiersState, XkbConfig, keysyms, xkb,
+};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -70,6 +72,9 @@ pub struct Config {
     pub max_buffer_size: (i32, i32),
     /// Maximum wait for a session render fence or for a submitted page flip.
     pub flip_timeout: Duration,
+    /// Compile the default `evdev`/`pc105`/`us` keymap and ignore `XKB_DEFAULT_*`.
+    /// Tests set it so that keycodes mean the same keys on every machine.
+    pub pin_keymap: bool,
 }
 
 impl Default for Config {
@@ -79,6 +84,7 @@ impl Default for Config {
             refresh_mhz: 60_000,
             max_buffer_size: (8192, 8192),
             flip_timeout: Duration::from_secs(1),
+            pin_keymap: false,
         }
     }
 }
@@ -225,9 +231,25 @@ impl State {
 
         let mut seats = SeatState::new();
         let mut seat = seats.new_wl_seat(dh, "seat0");
+        // A pinned keymap names `evdev`/`pc105`/`us` explicitly instead of
+        // relying on libxkbcommon's build defaults, and ignores `XKB_DEFAULT_*`.
+        // libxkbcommon still searches its default include paths, so a user
+        // override of the `us` symbols in `$XDG_CONFIG_HOME/xkb` would apply.
+        let (xkb, flags) = if config.pin_keymap {
+            let pinned = XkbConfig {
+                rules: "evdev",
+                model: "pc105",
+                layout: "us",
+                variant: "",
+                options: None,
+            };
+            (pinned, xkb::CONTEXT_NO_ENVIRONMENT_NAMES)
+        } else {
+            (XkbConfig::default(), xkb::CONTEXT_NO_FLAGS)
+        };
         // Without a keymap (no XKB data on this system) clients still get a
         // seat, only without a keyboard.
-        if let Err(err) = seat.add_keyboard(XkbConfig::default(), 200, 25) {
+        if let Err(err) = seat.add_keyboard_with_context_flags(xkb, 200, 25, flags) {
             operational_warning!("keymap_unavailable", "no keyboard: the default keymap did not compile", %err);
         }
 
@@ -922,12 +944,69 @@ mod tests {
 
     use super::*;
 
+    /// The keycodes the key tests press, on the pinned keymap. Also the target
+    /// of the child process below.
+    #[test]
+    fn req_input_007_left_shift_and_left_alt_keycodes() -> Result<(), Box<dyn Error>> {
+        let display = Display::<State>::new()?;
+        let config = Config {
+            pin_keymap: true,
+            ..Config::default()
+        };
+        let mut state = State::new(&display.handle(), config)?;
+        let keyboard = state.seat.get_keyboard().ok_or("missing keyboard")?;
+        let now = Duration::from_secs(1);
+        state.key(50, true, now);
+        state.key(64, true, now);
+        assert!(keyboard.modifier_state().shift && keyboard.modifier_state().alt);
+        Ok(())
+    }
+
+    /// REQ-INPUT-007: the pinned keymap holds under a hostile environment.
+    /// The child process runs the key test with a layout and options that
+    /// would move the keys it presses.
+    #[test]
+    fn req_input_007_pinned_keymap_ignores_the_xkb_environment() {
+        let test = "state::tests::req_input_007_left_shift_and_left_alt_keycodes";
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env("XKB_DEFAULT_LAYOUT", "us")
+            .env("XKB_DEFAULT_VARIANT", "dvorak")
+            .env(
+                "XKB_DEFAULT_OPTIONS",
+                "altwin:swap_lalt_lwin,shift:both_capslock",
+            )
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // A child that stalls (for example while reading XKB data) fails the
+        // test instead of hanging it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the keymap child test did not finish within 60 s");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let output = child.wait_with_output().unwrap();
+        // `--exact` with a stale name runs nothing and still exits cleanly.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"));
+    }
+
     #[test]
     fn req_lock_003_clears_held_keys_and_skips_keys_while_fenced() -> Result<(), Box<dyn Error>> {
         const XKB_LEFT_SHIFT: u32 = 50;
         const XKB_LEFT_ALT: u32 = 64;
         let display = Display::<State>::new()?;
-        let mut state = State::new(&display.handle(), Config::default())?;
+        let config = Config {
+            pin_keymap: true,
+            ..Config::default()
+        };
+        let mut state = State::new(&display.handle(), config)?;
         let keyboard = state.seat.get_keyboard().ok_or("missing keyboard")?;
         let now = Duration::from_secs(1);
         state.key(XKB_LEFT_SHIFT, true, now);
