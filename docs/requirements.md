@@ -389,6 +389,7 @@ Unit: `tokei`, Rust code lines, tests included, counted for the component they t
 | REQ-PROTO-012 | The byte layout of every message must be fixed. | Peers in other builds must agree. | Golden-bytes test per message. | unit | v1 | D |
 | REQ-PROTO-013 | Every field value outside the protocol must be refused with its own error; zero is never a valid version, kind or enum value. | Zeroed memory must not decode. | Test per field and value class. | unit, fuzz | v1 | D |
 | REQ-PROTO-014 | Encoding into a buffer that is too small must be an error. | No partial writes. | Test with each short buffer length. | unit | v1 | D |
+| REQ-PROTO-015 | The bridge channel must have its own decoder, wire kinds and size bound (at most 64 bytes), and no bridge frame may decode as a control message. | A bridge frame must never be read as a verdict, and a verdict must never be read as a bridge hint. | Round trip, golden bytes, truncation and cross-decoder tests, and a fuzz target. | unit, prop, fuzz | v1 | D, W |
 
 ## OPS: verification, build and deployment
 
