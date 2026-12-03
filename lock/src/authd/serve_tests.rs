@@ -1,6 +1,6 @@
 use std::io::{self, IoSlice, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::thread;
 use std::time::Duration;
@@ -10,11 +10,13 @@ use rustix::net::{
     SocketFlags, SocketType, bind, listen, sendmsg, socket_with,
 };
 use skorupa_protocol::{
-    Attempt, Challenge, CompositorInstance, LockEpoch, MAX_FRAME_LEN, Message, PREFIX_LEN,
-    SessionId,
+    Attempt, Challenge, CompositorInstance, LockEpoch, MAX_FRAME_LEN, Message, Outcome, PREFIX_LEN,
+    SessionId, Verdict, decode,
 };
 
-use super::{ServeError, adopt, receive_challenge};
+use super::{ServeError, adopt, receive_challenge, serve};
+
+const GOOD: &[u8] = b"\x0c\0\0\0\x01\x03synthetic\xff";
 
 const LIMIT: Duration = Duration::from_millis(200);
 /// For tests whose whole frame is already queued.
@@ -183,4 +185,116 @@ fn req_auth_020_progress_does_not_extend_the_frame_deadline() {
     let result = receive_challenge(&authd, LIMIT);
     let _compositor = sender.join().unwrap();
     assert!(matches!(result, Err(ServeError::Io(e)) if e.kind() == io::ErrorKind::TimedOut));
+}
+
+/// Runs `serve` against a fake `pwcheck` that accepts exactly `GOOD`.
+fn run(script: impl FnOnce(&UnixStream)) -> (Result<(), ServeError>, Vec<Verdict>, usize) {
+    let (compositor, authd) = UnixStream::pair().unwrap();
+    let server = thread::spawn(move || {
+        let mut asked = 0;
+        let result = serve(
+            &authd,
+            |_| {
+                asked += 1;
+                let (client, mut worker) = UnixStream::pair()?;
+                thread::spawn(move || {
+                    let mut request = Vec::new();
+                    worker.read_to_end(&mut request).unwrap();
+                    worker
+                        .write_all(if request == GOOD { b"\0" } else { b"\x01" })
+                        .unwrap();
+                });
+                Ok(client)
+            },
+            Duration::from_secs(5),
+        );
+        (result, asked)
+    });
+    script(&compositor);
+    let _ = compositor.shutdown(Shutdown::Write);
+    let (result, asked) = server.join().unwrap();
+    let mut replies = Vec::new();
+    let _ = (&compositor).read_to_end(&mut replies);
+    let mut outcomes = Vec::new();
+    while !replies.is_empty() {
+        let (Message::Verdict(verdict), used) = decode(&replies).unwrap() else {
+            panic!("authd sent something but a verdict");
+        };
+        outcomes.push(verdict);
+        replies.drain(..used);
+    }
+    (result, outcomes, asked)
+}
+
+#[test]
+fn req_auth_018_each_challenge_is_judged_from_its_own_channel() {
+    let (result, outcomes, asked) = run(|compositor| {
+        send(
+            compositor,
+            challenge(1),
+            &[credential(b"\x0c\0\0\0\x01\x03synthetic\xfe")],
+        );
+        send(compositor, challenge(2), &[credential(GOOD)]);
+    });
+    assert!(result.is_ok());
+    // Each verdict is bound to the attempt it answers.
+    assert_eq!(
+        outcomes,
+        [
+            challenge(1).verdict(Outcome::Denied),
+            challenge(2).verdict(Outcome::Granted)
+        ]
+    );
+    assert_eq!(asked, 2);
+}
+
+#[test]
+fn req_auth_019_a_replayed_challenge_is_not_judged_again() {
+    let (result, outcomes, asked) = run(|compositor| {
+        send(compositor, challenge(1), &[credential(GOOD)]);
+        send(compositor, challenge(1), &[credential(GOOD)]);
+    });
+    assert!(result.is_ok());
+    assert_eq!(
+        (outcomes, asked),
+        (vec![challenge(1).verdict(Outcome::Granted)], 1)
+    );
+}
+
+#[test]
+fn req_auth_020_an_inherited_connection_is_made_blocking_and_unbounded() {
+    let (compositor, authd) = UnixStream::pair().unwrap();
+    authd.set_nonblocking(true).unwrap();
+    authd
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    drop(compositor);
+    assert!(serve(&authd, |_| unreachable!(), Duration::from_secs(1)).is_ok());
+    // An idle wait must not fail by itself: no flag and no timeout is left.
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", authd.as_raw_fd())).unwrap();
+    let flags = info
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:"))
+        .unwrap();
+    let flags = u32::from_str_radix(flags.trim(), 8).unwrap();
+    assert_eq!(flags & 0o4000, 0, "O_NONBLOCK is still set");
+    assert_eq!(authd.read_timeout().unwrap(), None);
+}
+
+#[test]
+fn req_auth_018_no_check_is_dispatched_for_a_compositor_that_has_gone() {
+    let (compositor, authd) = UnixStream::pair().unwrap();
+    send(&compositor, challenge(1), &[credential(GOOD)]);
+    drop(compositor);
+    let mut asked = 0;
+    let result = serve(
+        &authd,
+        |_| {
+            asked += 1;
+            Err(io::ErrorKind::Other.into())
+        },
+        Duration::from_secs(5),
+    );
+    assert_eq!(asked, 0);
+    assert!(matches!(result, Err(ServeError::Io(_))));
 }
