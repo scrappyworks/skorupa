@@ -23,9 +23,10 @@ impl Default for PasswordBuffer {
     }
 }
 
-struct Wipe<'a>(&'a mut [u8; MAX_FRAME_LEN]);
+/// Wipes the borrowed array on drop, including during unwinding.
+pub(crate) struct Wipe<'a, const N: usize>(pub(crate) &'a mut [u8; N]);
 
-impl Drop for Wipe<'_> {
+impl<const N: usize> Drop for Wipe<'_, N> {
     fn drop(&mut self) {
         self.0.zeroize();
     }

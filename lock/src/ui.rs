@@ -3,25 +3,42 @@
 
 use std::fmt;
 
-use skorupa_protocol::password::MAX_PASSWORD_LEN;
+use skorupa_protocol::password::{MAX_PASSWORD_LEN, Password};
 use zeroize::Zeroize;
+
+use crate::password::Wipe;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Char(char),
     Backspace,
+    Enter,
     Escape,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Key(Key),
+    /// Keyboard focus left the prompt; a half-typed secret must not linger.
+    FocusLost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     None,
     Redraw,
+    /// Send [`Prompt::take_password`] to `authd` as one frame. Leave the exit
+    /// to the compositor: it ends the UI after the verdict or the timeout, and
+    /// an exit reported first would discard the verdict.
+    Submit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Editing,
+    Submitted,
+    /// The password was handed over and wiped.
+    Spent,
 }
 
 // A typed character is a password byte: never print it.
@@ -30,6 +47,7 @@ impl fmt::Debug for Key {
         f.write_str(match self {
             Self::Char(_) => "Char(..)",
             Self::Backspace => "Backspace",
+            Self::Enter => "Enter",
             Self::Escape => "Escape",
         })
     }
@@ -40,6 +58,7 @@ pub struct Prompt {
     // Boxed so that moving the prompt never copies the secret.
     bytes: Box<[u8; MAX_PASSWORD_LEN]>,
     len: usize,
+    phase: Phase,
 }
 
 impl Default for Prompt {
@@ -47,6 +66,7 @@ impl Default for Prompt {
         Self {
             bytes: Box::new([0; MAX_PASSWORD_LEN]),
             len: 0,
+            phase: Phase::Editing,
         }
     }
 }
@@ -67,11 +87,44 @@ impl Prompt {
             .count()
     }
 
+    /// Whether a submit has been issued. No later event has an effect.
+    #[must_use]
+    pub fn is_submitted(&self) -> bool {
+        self.phase != Phase::Editing
+    }
+
+    /// Lends the password once after a submit, then wipes it, also when
+    /// `consume` panics. `None` before a submit and after the handoff.
+    pub fn take_password<T>(&mut self, consume: impl FnOnce(Password<'_>) -> T) -> Option<T> {
+        if self.phase != Phase::Submitted {
+            return None;
+        }
+        self.phase = Phase::Spent;
+        let len = std::mem::take(&mut self.len);
+        let wipe = Wipe(&mut self.bytes);
+        let password = Password::new(wipe.0.get(..len)?).ok()?;
+        Some(consume(password))
+    }
+
     pub fn step(&mut self, event: Event) -> Effect {
+        if self.phase == Phase::Submitted && event == Event::FocusLost {
+            // A password still waiting for its handoff must not outlive the focus.
+            self.phase = Phase::Spent;
+            self.wipe_from(0);
+            return Effect::None;
+        }
+        if self.is_submitted() {
+            return Effect::None;
+        }
         match event {
+            Event::Key(Key::Enter) if self.len > 0 => {
+                self.phase = Phase::Submitted;
+                Effect::Submit
+            }
+            Event::Key(Key::Enter) => Effect::None,
             Event::Key(Key::Char(c)) => self.push(c),
             Event::Key(Key::Backspace) => self.pop(),
-            Event::Key(Key::Escape) => self.wipe_from(0),
+            Event::Key(Key::Escape) | Event::FocusLost => self.wipe_from(0),
         }
     }
 
