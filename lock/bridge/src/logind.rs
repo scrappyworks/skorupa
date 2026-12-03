@@ -20,6 +20,10 @@ pub trait Manager {
     #[zbus(signal)]
     fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
 
+    /// The session with this id, named by the launcher: the bridge runs in the
+    /// user manager, outside any session.
+    fn get_session(&self, id: &str) -> zbus::Result<zbus::OwnedObjectPath>;
+
     /// Whether logind is preparing for a sleep now. logind sends no change
     /// signal for it, so the value must never come from a cache.
     #[zbus(property(emits_changed_signal = "false"))]
