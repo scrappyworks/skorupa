@@ -63,7 +63,11 @@ smithay = { git = "https://github.com/Smithay/smithay", rev = "46643d204d61eef18
   "wayland_frontend",
 ] }
 # Structured log events. Already built for Smithay, so it adds no crate.
-tracing = { version = "0.1.37", default-features = false, features = ["std"] }
+# `max_level_debug` removes every TRACE call at compile time, in Smithay too:
+# its keyboard code traces the key symbol of each keystroke (REQ-AUTH-009).
+tracing = { version = "0.1.37", default-features = false, features = ["std", "max_level_debug"] }
+# Same cap for the `log` fallback that calloop enables in `tracing`.
+log = { version = "0.4", features = ["max_level_debug"] }
 
 [dev-dependencies]
 # Construct kernel mode records for the DRM adapter tests without opening a device.

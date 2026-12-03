@@ -1023,4 +1023,72 @@ mod tests {
         assert!(!keyboard.modifier_state().alt);
         Ok(())
     }
+
+    /// Every tracing event of any level, kept as target and message.
+    #[derive(Clone, Default)]
+    struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Recorder {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            // Spans can carry the keycode as a field: any span counts.
+            let metadata = attributes.metadata();
+            let line = format!("span {} {}", metadata.target(), metadata.name());
+            self.0.lock().unwrap().push(line);
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let metadata = event.metadata();
+            let line = format!("{} {}", metadata.target(), metadata.name());
+            self.0.lock().unwrap().push(line);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn req_auth_009_key_events_leave_no_trace_or_buffer() -> Result<(), Box<dyn Error>> {
+        // "canary" on the pinned `us` keymap.
+        const CANARY: [u32; 6] = [54, 38, 57, 38, 27, 29];
+        let display = Display::<State>::new()?;
+        let config = Config {
+            pin_keymap: true,
+            ..Config::default()
+        };
+        let mut state = State::new(&display.handle(), config)?;
+        let keyboard = state.seat.get_keyboard().ok_or("missing keyboard")?;
+        let recorder = Recorder::default();
+        // The credential prompt is typed into while the session is hidden.
+        tracing::subscriber::with_default(recorder.clone(), || {
+            let now = Duration::from_secs(1);
+            state.set_session_visible(false, now);
+            // Release all but the last key; it stays down across the reopening.
+            for (index, code) in CANARY.into_iter().enumerate() {
+                state.key(code, true, now);
+                if index + 1 < CANARY.len() {
+                    state.key(code, false, now);
+                }
+            }
+            // A key left down while hidden must not survive the reopening.
+            state.set_session_visible(true, now);
+            assert!(keyboard.pressed_keys().is_empty());
+            assert!(state.shortcut_keys.iter().all(Option::is_none));
+            // One press and release per character, as typed.
+            for code in CANARY {
+                state.key(code, true, now);
+                state.key(code, false, now);
+            }
+        });
+        // The `log` fallback of `tracing` is capped at compile time too.
+        assert!(log::STATIC_MAX_LEVEL <= log::LevelFilter::Debug);
+        let events = recorder.0.lock().unwrap();
+        assert!(events.is_empty(), "key input logged: {events:?}");
+        assert!(keyboard.pressed_keys().is_empty());
+        assert!(state.shortcut_keys.iter().all(Option::is_none));
+        Ok(())
+    }
 }
