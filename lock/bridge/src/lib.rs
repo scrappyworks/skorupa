@@ -41,23 +41,38 @@ pub enum Effect {
     ReleaseInhibitor,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Inhibitor {
-    #[default]
     Missing,
     Asked,
     Held,
 }
 
-/// What the bridge knows, none of it growing. The default is a bridge that
-/// holds nothing and has heard nothing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What the bridge knows, none of it growing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct State {
     inhibitor: Inhibitor,
     preparing: bool,
     /// Nonce of the sleep request the compositor has to answer.
     request: Option<u64>,
     last_nonce: u64,
+}
+
+impl State {
+    /// A bridge that holds nothing and has heard nothing. Nonces count up from
+    /// `nonce_base`, which the caller reads from a clock that only runs
+    /// forward, in nanoseconds. A request takes a whole sleep cycle, far longer
+    /// than the step of one nonce, so the next start begins above every nonce
+    /// the last one sent and none repeats (REQ-LOCK-024).
+    #[must_use]
+    pub const fn new(nonce_base: u64) -> Self {
+        Self {
+            inhibitor: Inhibitor::Missing,
+            preparing: false,
+            request: None,
+            last_nonce: nonce_base,
+        }
+    }
 }
 
 /// Handles one event.
