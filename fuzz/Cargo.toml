@@ -30,6 +30,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bridge"
+path = "fuzz_targets/bridge.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "password"
 path = "fuzz_targets/password.rs"
 test = false
