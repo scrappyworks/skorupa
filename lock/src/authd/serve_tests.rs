@@ -190,7 +190,7 @@ fn req_auth_020_progress_does_not_extend_the_frame_deadline() {
         let sent = channel.write_all(&bytes[..1]).is_ok();
         thread::sleep(LIMIT / 2);
         let sent = sent && channel.write_all(&bytes[1..PREFIX_LEN]).is_ok();
-        thread::sleep(late - LIMIT / 2);
+        thread::sleep(late.saturating_sub(LIMIT / 2));
         let _ = sent && channel.write_all(&bytes[PREFIX_LEN..len]).is_ok();
         compositor
     });
