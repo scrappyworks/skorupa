@@ -227,7 +227,7 @@ Abstractions that matter when reading a result:
 
 | Property | Invariant | Meaning | Requirements |
 | --- | --- | --- | --- |
-| A | `propA_verdict` | every unlock was caused by a positive `authd` verdict for the instance, epoch and open attempt current at that moment | REQ-AUTH-001, REQ-AUTH-004, REQ-LOCK-008, REQ-LOCK-017, REQ-LOCK-011 |
+| A | `propA_verdict` | every unlock was caused by a positive `authd` verdict for the instance, epoch and open attempt current at that moment | REQ-AUTH-001, REQ-AUTH-004, REQ-AUTH-011, REQ-LOCK-008, REQ-LOCK-017, REQ-LOCK-011 |
 | A | `propA_pam` | `authd` issues a positive verdict only after PAM succeeded for the same binding | REQ-AUTH-003 |
 | A | `propA_typed` | the user typed the right secret into the UI of the attempt that unlocked | REQ-AUTH-018, REQ-TRUST-002 |
 | A | `propA_wake` | no unlock on an attempt opened before the last resume | REQ-AUTH-016, REQ-LOCK-025 |

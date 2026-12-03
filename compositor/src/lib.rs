@@ -3,6 +3,7 @@
 #[macro_use]
 mod operational;
 
+pub mod bridge;
 mod drm;
 mod frame;
 pub mod headless;
