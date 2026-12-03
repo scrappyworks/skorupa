@@ -7,6 +7,7 @@ pub mod bridge;
 mod drm;
 mod frame;
 pub mod headless;
+mod idle_lock;
 pub mod layout;
 mod session_lock;
 mod state;
@@ -29,6 +30,7 @@ use crate::session_lock::SessionLock;
 pub use crate::session_lock::read_lock_clocks;
 pub use crate::state::Config;
 use crate::state::{Backend, State};
+use skorupa_compositor_core::idle;
 use skorupa_compositor_core::lock::{self, Clocks};
 
 pub struct Compositor {
@@ -100,6 +102,14 @@ impl Compositor {
     #[must_use]
     pub fn session_phase(&self) -> Option<lock::Phase> {
         self.state.session_lock.as_ref().map(SessionLock::phase)
+    }
+
+    /// Locks the session after `timeout` without input (REQ-LOCK-005).
+    ///
+    /// # Errors
+    /// `NotFound` without a session lock, `AlreadyExists` for a second call.
+    pub fn enable_idle_lock(&mut self, timeout: idle::Timeout, now: Clocks) -> io::Result<()> {
+        self.state.enable_idle_lock(timeout, now)
     }
 
     /// Requests a lock from a trusted input or service adapter.
@@ -247,6 +257,8 @@ impl Compositor {
     ) -> Result<(), Box<dyn Error>> {
         let layout_now = self.state.refresh_lock_clock(now, sample);
         self.state.receive_verdict(sample);
+        // Before the requests: a busy client cannot hold back a due lock.
+        self.state.tick_idle(layout_now, sample);
         // Wayland dispatch drains ready requests. While a cover is pending,
         // only its presentation or confirmed output-off can release that work.
         let cover_pending = self.session_phase() == Some(lock::Phase::Locking);
@@ -297,6 +309,7 @@ impl Compositor {
                     .as_ref()
                     .and_then(SessionLock::deadline),
             )
+            .chain(self.state.idle_deadline())
             .min()
     }
 
@@ -316,6 +329,14 @@ impl Compositor {
         } else {
             self.state.key(keycode, pressed, now);
         }
+    }
+
+    /// Counts input that is not a routed key as activity for the idle lock
+    /// (REQ-LOCK-005), with a fresh sleep-clock sample.
+    pub(crate) fn idle_activity(&mut self) {
+        let now = read_lock_clocks();
+        self.state.lock_clock(now);
+        self.state.idle_activity(now.monotonic);
     }
 
     /// Checks the sleep clocks before routing an XKB keycode from the seat, as in [`Self::key`].

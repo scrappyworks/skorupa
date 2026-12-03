@@ -12,6 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use client::{Client, Key, Presented, Window};
+use skorupa_compositor::core::idle::Timeout;
 use skorupa_compositor::core::lock::{self, Clocks, Phase};
 use skorupa_compositor::protocol::{self, Challenge, LockEpoch, Message, Outcome};
 use skorupa_compositor::{Compositor, Config};
@@ -21,6 +22,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel;
 /// When the compositor draws its first, empty frame.
 const BOOT: Duration = Duration::from_secs(999);
 const START: Duration = Duration::from_secs(1000);
+const IDLE: Duration = Duration::from_secs(60);
 const HZ_60: Duration = Duration::from_nanos(16_666_667);
 const HZ_180: Duration = Duration::from_nanos(5_555_556);
 const WIDTH: i32 = 64;
@@ -2101,6 +2103,78 @@ fn req_auth_001_only_a_current_private_verdict_restores_the_session() {
     fixture.advance_to(fixture.now + HZ_60);
     assert_eq!(fixture.compositor.session_phase(), Some(Phase::Unlocked));
     assert_eq!(fixture.color(), BLUE);
+}
+
+/// An unlocked compositor with an idle lock; the peer keeps the broker open.
+fn idle_fixture() -> (Fixture, UnixStream) {
+    let mut fixture = Fixture::new(config());
+    let (socket, mut peer) = UnixStream::pair().unwrap();
+    let lock_config = lock::Config {
+        instance: lock::InstanceId([7; 16]),
+        session: lock::SessionId([b'i'; protocol::SessionId::MAX_LEN]),
+        jump_threshold: Duration::from_secs(1),
+    };
+    let timeout = Timeout::new(IDLE).unwrap();
+    let compositor = &mut fixture.compositor;
+    let now = lock_clocks(fixture.now);
+    assert!(compositor.enable_idle_lock(timeout, now).is_err());
+    compositor
+        .enable_session_lock(lock_config, now, socket)
+        .unwrap();
+    compositor.enable_idle_lock(timeout, now).unwrap();
+    fixture.advance_to(fixture.now + HZ_60);
+    let token = fixture.compositor.sleep_hold_token().unwrap();
+    assert!(
+        fixture
+            .compositor
+            .end_sleep_hold(lock_clocks(fixture.now), token)
+    );
+    let challenge = open_attempt(&mut fixture, &mut peer);
+    send_verdict(&mut peer, challenge);
+    fixture.advance_to(fixture.now + HZ_60);
+    assert_eq!(fixture.compositor.session_phase(), Some(Phase::Unlocked));
+    // The idle deadline alone wakes the compositor.
+    assert_eq!(fixture.compositor.next_deadline(), Some(fixture.now + IDLE));
+    (fixture, peer)
+}
+
+fn unlocked(fixture: &Fixture) -> bool {
+    fixture.compositor.session_phase() == Some(Phase::Unlocked)
+}
+
+/// REQ-LOCK-005: no shell takes part; the compositor's own timer locks.
+#[test]
+fn req_lock_005_idle_time_locks_the_session_without_a_shell() {
+    let (mut fixture, _peer) = idle_fixture();
+    let unlocked_at = fixture.now;
+    fixture.advance_to(unlocked_at + IDLE / 2);
+    assert!(unlocked(&fixture));
+    let pressed_at = fixture.now;
+    fixture.compositor.key_at(38, true, lock_clocks(pressed_at));
+    fixture.advance_to(unlocked_at + IDLE + Duration::from_secs(1));
+    assert!(unlocked(&fixture));
+    fixture.advance_to(pressed_at + IDLE + Duration::from_secs(1));
+    assert!(!unlocked(&fixture));
+}
+
+/// REQ-LOCK-005: a key after the deadline, before the timer ran, finds a lock.
+#[test]
+fn req_lock_005_input_after_the_deadline_finds_the_session_locked() {
+    let (mut fixture, _peer) = idle_fixture();
+    let mut client = fixture.connect();
+    let _window = fixture.map(&mut client, RED);
+    let late = lock_clocks(fixture.now + IDLE + Duration::from_secs(1));
+    fixture.compositor.key_at(38, true, late);
+    assert!(!unlocked(&fixture));
+    fixture.advance_to(late.monotonic + 2 * HZ_60);
+    client.read();
+    assert!(
+        !client
+            .data
+            .keys
+            .iter()
+            .any(|key| matches!(key, Key::Press { .. }))
+    );
 }
 
 #[test]
