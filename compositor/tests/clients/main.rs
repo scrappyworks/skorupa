@@ -124,7 +124,7 @@ impl Fixture {
     fn select_workspace(&mut self, digit: u32) {
         let number = 9 + digit;
         for (key, pressed) in [(133, true), (number, true), (133, false), (number, false)] {
-            self.compositor.key(key, pressed, self.now);
+            self.compositor.key_at(key, pressed, lock_clocks(self.now));
         }
     }
 
@@ -156,6 +156,7 @@ fn req_grant_004_plain_connection_only_sees_the_baseline_globals() {
             "wl_subcompositor",
             "wp_presentation",
             "xdg_wm_base",
+            "zwp_idle_inhibit_manager_v1",
         ]
     );
 }
@@ -2175,6 +2176,115 @@ fn req_lock_005_input_after_the_deadline_finds_the_session_locked() {
             .iter()
             .any(|key| matches!(key, Key::Press { .. }))
     );
+}
+
+/// REQ-LOCK-006: a window that is shown again inhibits again, with the same handle.
+#[test]
+fn req_lock_006_an_inhibitor_resumes_when_its_window_is_shown_again() {
+    let (mut fixture, _peer) = idle_fixture();
+    let mut client = fixture.connect();
+    let window = fixture.map(&mut client, RED);
+    let _inhibitor = client.inhibit_idle(&window.surface);
+    fixture.sync(&mut client);
+    fixture.select_workspace(2);
+    fixture.advance_to(fixture.now + IDLE / 4);
+    fixture.select_workspace(1);
+    fixture.advance_to(fixture.now + IDLE * 2);
+    assert!(unlocked(&fixture), "the shown window holds the timer again");
+    fixture.select_workspace(2);
+    fixture.advance_to(fixture.now + IDLE + Duration::from_secs(1));
+    assert!(!unlocked(&fixture), "hidden again, the lock comes");
+}
+
+/// REQ-LOCK-006, REQ-PROTO-004: one connection cannot pile up inhibitors.
+#[test]
+fn req_lock_006_a_connection_holds_a_bounded_number_of_inhibitors() {
+    let (mut fixture, _peer) = idle_fixture();
+    let mut client = fixture.connect();
+    let window = fixture.map(&mut client, RED);
+    let held: Vec<_> = (0..16)
+        .map(|_| client.inhibit_idle(&window.surface))
+        .collect();
+    fixture.sync(&mut client);
+    assert!(
+        client.protocol_error().is_none(),
+        "the bound itself is allowed"
+    );
+    let _one_more = client.inhibit_idle(&window.surface);
+    fixture.exchange(&mut client);
+    let error = client
+        .protocol_error()
+        .expect("one inhibitor beyond the bound");
+    assert_eq!(error.object_interface, "wl_display");
+    drop(held);
+}
+
+/// REQ-LOCK-006: an idle inhibitor holds the timer only while its surface is
+/// visible. Hiding the window or destroying the inhibitor lets the timer run.
+#[test]
+fn req_lock_006_an_inhibitor_counts_only_while_its_surface_is_visible() {
+    let (mut fixture, _peer) = idle_fixture();
+    let mut client = fixture.connect();
+    let window = fixture.map(&mut client, RED);
+    let _inhibitor = client.inhibit_idle(&window.surface);
+    fixture.sync(&mut client);
+    fixture.advance_to(fixture.now + 2 * IDLE);
+    assert!(unlocked(&fixture), "a visible inhibitor holds the timer");
+    // It never stops an explicit lock.
+    let explicit = lock_clocks(fixture.now);
+    fixture.compositor.request_lock(explicit);
+    assert!(!unlocked(&fixture));
+    let (mut fixture, _peer) = idle_fixture();
+    let mut client = fixture.connect();
+    let window = fixture.map(&mut client, RED);
+    let _inhibitor = client.inhibit_idle(&window.surface);
+    fixture.sync(&mut client);
+    fixture.select_workspace(2);
+    let hidden_at = fixture.now;
+    fixture.advance_to(hidden_at + IDLE / 2);
+    assert!(unlocked(&fixture));
+    fixture.advance_to(hidden_at + IDLE + Duration::from_secs(1));
+    assert!(
+        !unlocked(&fixture),
+        "a hidden inhibitor does not delay the lock"
+    );
+
+    // A child inside the output holds the timer; outside it, or without a
+    // buffer, it does not, however visible its parent is.
+    for (position, locks) in [((0, 0), false), ((WIDTH + 10, 0), true)] {
+        let (mut fixture, _peer) = idle_fixture();
+        let mut client = fixture.connect();
+        let window = fixture.map(&mut client, RED);
+        let (child, role) = client.create_subsurface(&window.surface);
+        let buffer = client.buffer(2, 2, Format::Xrgb8888, GREEN);
+        child.attach(Some(&buffer), 0, 0);
+        role.set_position(position.0, position.1);
+        child.commit();
+        window.surface.commit();
+        let _inhibitor = client.inhibit_idle(&child);
+        fixture.sync(&mut client);
+        fixture.advance_to(fixture.now + 2 * IDLE);
+        assert_eq!(!unlocked(&fixture), locks, "child at {position:?}");
+    }
+    // A child without a buffer under a shown parent does not count.
+    let (mut fixture, _peer) = idle_fixture();
+    let mut client = fixture.connect();
+    let window = fixture.map(&mut client, RED);
+    let (child, _role) = client.create_subsurface(&window.surface);
+    let _inhibitor = client.inhibit_idle(&child);
+    fixture.sync(&mut client);
+    fixture.advance_to(fixture.now + IDLE + Duration::from_secs(1));
+    assert!(!unlocked(&fixture), "an unmapped child holds nothing");
+
+    let (mut fixture, _peer) = idle_fixture();
+    let mut client = fixture.connect();
+    let window = fixture.map(&mut client, RED);
+    let inhibitor = client.inhibit_idle(&window.surface);
+    fixture.sync(&mut client);
+    inhibitor.destroy();
+    fixture.sync(&mut client);
+    fixture.advance_to(fixture.now + IDLE + Duration::from_secs(1));
+    assert!(!unlocked(&fixture), "a destroyed inhibitor holds nothing");
 }
 
 #[test]

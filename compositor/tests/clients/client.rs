@@ -24,6 +24,8 @@ use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::protocol::wl_subsurface::WlSubsurface;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
+use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1;
 use wayland_protocols::wp::presentation_time::client::wp_presentation::{self, WpPresentation};
 use wayland_protocols::wp::presentation_time::client::wp_presentation_feedback::{
     self, WpPresentationFeedback,
@@ -74,6 +76,7 @@ pub struct Data {
     shm: Option<WlShm>,
     wm_base: Option<XdgWmBase>,
     presentation: Option<WpPresentation>,
+    idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
     /// Current mode of the output: width, height, refresh in mHz.
     pub mode: Option<(i32, i32, i32)>,
     pub preferred_mode: Option<(i32, i32, i32)>,
@@ -271,6 +274,13 @@ impl Client {
         buffer
     }
 
+    /// Asks the compositor not to idle-lock while `surface` is visible.
+    #[allow(dead_code)] // Read by the headless idle-lock test.
+    pub fn inhibit_idle(&self, surface: &WlSurface) -> ZwpIdleInhibitorV1 {
+        let manager = self.data.idle_inhibit.as_ref().unwrap();
+        manager.create_inhibitor(surface, &self.qh, ())
+    }
+
     pub fn request_presentation(&self, surface: &WlSurface) -> WpPresentationFeedback {
         self.data
             .presentation
@@ -315,6 +325,9 @@ impl Dispatch<WlRegistry, ()> for Data {
             "wl_shm" => state.shm = Some(registry.bind(name, version, qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version, qh, ())),
             "wp_presentation" => state.presentation = Some(registry.bind(name, version, qh, ())),
+            "zwp_idle_inhibit_manager_v1" => {
+                state.idle_inhibit = Some(registry.bind(name, version, qh, ()));
+            }
             "wl_seat" => {
                 registry.bind::<WlSeat, _, _>(name, version, qh, ());
             }
@@ -565,6 +578,8 @@ impl Dispatch<WlKeyboard, ()> for Data {
 }
 
 delegate_noop!(Data: WlCompositor);
+delegate_noop!(Data: ZwpIdleInhibitManagerV1);
+delegate_noop!(Data: ZwpIdleInhibitorV1);
 delegate_noop!(Data: WlSubcompositor);
 delegate_noop!(Data: WlSubsurface);
 delegate_noop!(Data: WlShmPool);
