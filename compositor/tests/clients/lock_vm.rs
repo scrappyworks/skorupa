@@ -73,6 +73,10 @@ impl Drop for Broker {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one driver loop for the whole VM scenario"
+)]
 fn run_seat(control: &Path) -> Result<(), Box<dyn Error>> {
     let mut event_loop: EventLoop<Compositor> = EventLoop::try_new()?;
     let handle = event_loop.handle();
@@ -116,6 +120,7 @@ fn run_seat(control: &Path) -> Result<(), Box<dyn Error>> {
     let mut vt_locked = false;
     let mut vt_paused = false;
     let mut idle_enabled = false;
+    let mut devices_seen = (0, 0);
     let mut disconnect_marked = false;
     loop {
         let now = read_lock_clocks();
@@ -141,6 +146,7 @@ fn run_seat(control: &Path) -> Result<(), Box<dyn Error>> {
             loss_tested = true;
             continue;
         }
+        note_hotplug(&compositor, control, &mut devices_seen)?;
         idle_enabled |= start_idle_lock(&mut compositor, control, now, idle_enabled)?;
         if !vt_locked && control.join("vt-lock").try_exists()? {
             compositor.request_lock(now);
@@ -404,6 +410,28 @@ fn wake_with_queued_flip(
         expect_lock(compositor, Phase::Locked)?;
     }
     Err("the delayed KMS completion did not release its slot".into())
+}
+
+/// REQ-LOCK-023: once the test asks for a hotplug, tells it when libinput
+/// announced a device and when a key reached the seat afterwards, both while
+/// the session was not unlocked.
+fn note_hotplug(
+    compositor: &Compositor,
+    control: &Path,
+    seen: &mut (u32, u64),
+) -> Result<(), Box<dyn Error>> {
+    let now = (compositor.input_devices_added(), compositor.seat_keys());
+    let locked = compositor.session_phase() != Some(Phase::Unlocked);
+    if control.join("hotplug").try_exists()? && locked {
+        if now.0 != seen.0 {
+            fs::write(control.join("hotplug-seen-locked"), [])?;
+        }
+        if now.1 != seen.1 && control.join("hotplug-seen-locked").try_exists()? {
+            fs::write(control.join("hotplug-key-seen-locked"), [])?;
+        }
+    }
+    *seen = now;
+    Ok(())
 }
 
 fn start_idle_lock(

@@ -80,6 +80,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                     pressed: true,
                     ..
                 } => b'b',
+                Key::Press {
+                    key: 46,
+                    pressed: true,
+                    ..
+                } => b'c',
                 _ => continue,
             };
             if keys.len() == 16 {

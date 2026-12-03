@@ -1,4 +1,4 @@
-"""REQ-LOCK-002/003/005/011/014/019 and REQ-AUTH-001/002/003/017 on the guest KMS seat."""
+"""REQ-LOCK-002/003/005/011/014/019/023 and REQ-AUTH-001/002/003/017 on the guest KMS seat."""
 
 from datetime import timedelta
 
@@ -65,6 +65,16 @@ with subtest("startup holds input and presents only the cover"):
     verify_frame("startup-covered", covered=True)
     machine.fail(f"test -e {control}/challenge-1")
     machine.send_key("a")
+
+with subtest("a keyboard attached while locked reaches the seat (libinput smoke check)"):
+    signal("hotplug")
+    # The guest is a Q35 machine, where only USB offers hot-plugging without a PCIe root port.
+    machine.send_monitor_command("device_add usb-kbd,id=late-keyboard")
+    wait_marker("hotplug-seen-locked")
+    # QEMU offers the key to every keyboard, so this proves the seat still
+    # delivers input after the hotplug, not which keyboard sent it.
+    machine.send_key("c")
+    wait_marker("hotplug-key-seen-locked")
 
 with subtest("stale grant and current denial keep startup locked"):
     signal("bridge-awake")
