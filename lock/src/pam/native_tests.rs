@@ -1,4 +1,4 @@
-use std::ffi::{CString, OsStr};
+use std::ffi::OsStr;
 
 use pam_client2::{ConversationHandler, ErrorCode};
 use skorupa_protocol::password::Password;
@@ -147,7 +147,11 @@ fn req_auth_014_prompt_and_message_text_never_changes_the_outcome() {
             let authentication = policy.begin_authentication().unwrap();
             handler.text_info(text);
             handler.error_msg(text);
-            let hidden = handler.prompt_echo_off(text).map(CString::into_bytes);
+            // Compare the reply in place and keep only the verdict, so a
+            // failed assertion never prints the fixture password.
+            let hidden = handler
+                .prompt_echo_off(text)
+                .map(|reply| zeroize::Zeroizing::new(reply.into_bytes()).as_slice() == SECRET);
             let accepted = authentication.complete() && policy.permits_acceptance();
             // A visible prompt is refused and latches failure whatever it says.
             let other = Conversation::default();
@@ -158,7 +162,7 @@ fn req_auth_014_prompt_and_message_text_never_changes_the_outcome() {
         .collect();
     assert_eq!(
         outcomes[0],
-        (Ok(SECRET.to_vec()), true, Err(ErrorCode::CONV_ERR), true)
+        (Ok(true), true, Err(ErrorCode::CONV_ERR), true)
     );
     assert!(outcomes.iter().all(|outcome| *outcome == outcomes[0]));
 }
@@ -185,6 +189,8 @@ fn req_auth_014_no_decision_code_reads_the_wall_clock() {
         include_str!("../authd/challenge.rs"),
         // The kernel timer clock of credential reads, and the worker entry.
         include_str!("../password/deadline.rs"),
+        // The credential read that arms that deadline.
+        include_str!("../password.rs"),
         include_str!("../bin/skorupa-pwcheck.rs"),
     ];
     for source in sources {

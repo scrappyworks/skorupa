@@ -592,17 +592,24 @@ fn req_auth_014_the_decision_does_not_depend_on_the_clock_origin() {
 /// wall clock. Monotonic and boot time are the only clocks it is given.
 #[test]
 fn req_auth_014_the_lock_path_reads_no_wall_clock() {
+    // Path-qualified spellings, so that a word such as "synchronous" in a
+    // comment does not match. lib.rs supplies the clock sampler of verdict
+    // dispatch.
     let sources = [
         include_str!("../src/lock.rs"),
         include_str!("../../src/session_lock.rs"),
+        include_str!("../../src/lib.rs"),
     ];
     for source in sources {
         for name in [
             "SystemTime",
             "UNIX_EPOCH",
-            "Realtime",
+            "chrono::",
+            "OffsetDateTime",
+            "ClockId::Realtime",
             "CLOCK_REALTIME",
-            "chrono",
+            "gettimeofday",
+            "Utc::now",
         ] {
             assert!(!source.contains(name), "{name}");
         }
