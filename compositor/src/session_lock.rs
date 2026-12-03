@@ -216,8 +216,12 @@ impl State {
                     channel_failed |= session.send_challenge(binding).is_err();
                 }
                 // Capture, grant consumers and the logind bridge are not
-                // connected to this compositor adapter yet.
+                // connected to this compositor adapter yet. Neither is a
+                // clipboard: no data-device global exists and nothing is
+                // retained (REQ-API-006), so there is nothing to clear. The
+                // selection owner of that work clears it here.
                 Effect::RevokeAllGrants
+                | Effect::ClearSelections
                 | Effect::LockAcknowledged { .. }
                 | Effect::OfferSleepHold(_)
                 | Effect::ReleaseSleepInhibitor { .. } => {}

@@ -228,6 +228,7 @@ fn req_lock_003_lock_request_reroutes_input_and_revokes_in_one_step() {
         [
             Effect::RouteInput(InputMode::Nobody),
             Effect::RevokeAllGrants,
+            Effect::ClearSelections,
             Effect::ShowFallback,
             Effect::ScheduleFrame
         ]
@@ -364,6 +365,29 @@ proptest! {
         rig.present(Content::Protected);
         prop_assert_eq!(rig.state.phase(), Phase::Locked);
     }
+}
+
+/// REQ-LOCK-020: every way into a lock clears the retained clipboard copy and
+/// the primary selection, as it ends the grants.
+#[test]
+fn req_lock_020_every_lock_clears_the_selections() {
+    for source in 0..4 {
+        let mut rig = Rig::unlocked();
+        let effects = match source {
+            0 => rig.send(Event::LockRequested),
+            1 => rig.send(Event::PrepareForSleep { nonce: 1 }),
+            2 => rig.send(Event::InhibitorTimedOut),
+            _ => {
+                rig.sleep();
+                rig.send(Event::Tick)
+            }
+        };
+        let clears = effects.iter().filter(|e| **e == Effect::ClearSelections);
+        assert_eq!(clears.count(), 1, "{effects:?}");
+    }
+    // Nothing to clear when no lock begins.
+    let mut rig = Rig::locked();
+    assert!(!rig.send(Event::Tick).contains(&Effect::ClearSelections));
 }
 
 #[test]
@@ -1174,6 +1198,12 @@ impl Walk {
         prop_assert_eq!(after.epoch, before.epoch + u64::from(locks));
         let revokes = taken.effects.contains(&Effect::RevokeAllGrants);
         prop_assert!(revokes || !(locks || taken.slept));
+        // REQ-LOCK-020: the retained copy and the selections end with each lock, once.
+        let clears = taken
+            .effects
+            .iter()
+            .filter(|e| **e == Effect::ClearSelections);
+        prop_assert_eq!(clears.count(), usize::from(locks));
 
         let locked = taken.after.phase() == Phase::Locked;
         for effect in &taken.effects {
