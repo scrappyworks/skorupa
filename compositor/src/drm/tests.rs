@@ -244,12 +244,12 @@ fn render_session(state: &mut State) -> frame::RenderedFrame {
     let crate::state::Backend::Headless(backend) = &mut state.backend else {
         unreachable!()
     };
-    let elements = frame::elements(
-        backend.renderer(),
-        &state.output,
-        &state.windows,
-        &state.placements,
-    );
+    let scene = frame::Scene {
+        windows: &state.windows,
+        placements: &state.placements,
+        trusted: None,
+    };
+    let elements = frame::elements(backend.renderer(), &state.output, scene);
     let (damaged, states) = backend.render(&elements).unwrap();
     frame::RenderedFrame::new(
         &state.output,

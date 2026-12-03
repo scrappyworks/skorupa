@@ -410,8 +410,7 @@ impl Drm {
     pub(crate) fn prepare(
         &mut self,
         output: &Output,
-        windows: &[crate::state::Window],
-        placements: &[frame::Placement],
+        scene: frame::Scene<'_>,
         content: Content,
         force_full_redraw: bool,
         now: Duration,
@@ -433,7 +432,7 @@ impl Drm {
             .gpu
             .single_renderer(&self.node)
             .map_err(|err| err.to_string())?;
-        let elements = frame::elements(&mut renderer, output, windows, placements);
+        let elements = frame::elements(&mut renderer, output, scene);
         let frame = self
             .surface
             .render_frame(
@@ -464,7 +463,7 @@ impl Drm {
             content,
             rendered: frame::RenderedFrame::new(
                 output,
-                windows,
+                scene.windows,
                 content,
                 !frame.is_empty,
                 frame.states,

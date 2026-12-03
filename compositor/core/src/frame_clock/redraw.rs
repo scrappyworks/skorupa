@@ -196,6 +196,10 @@ pub struct FramePacer {
     ///    time and output refresh interval. Sequence is incremented in that
     ///    timer, before attempting a redraw or sending frame callbacks.
     frame_callback_sequence: u32,
+    /// A redraw was queued between `Effect::Render` and its answer. The answer
+    /// must not drop it: the adapter can change what is on screen after it
+    /// submitted a frame, for instance when the lock clock ends a prompt.
+    queued_while_rendering: bool,
 }
 
 impl FramePacer {
@@ -213,6 +217,7 @@ impl FramePacer {
             watchdog_armed: false,
             unfinished_animations_remain: false,
             frame_callback_sequence: 0,
+            queued_while_rendering: false,
         }
     }
 
@@ -258,7 +263,10 @@ impl FramePacer {
     pub fn step(mut self, event: Event) -> (Self, Vec<Effect>) {
         let mut effects = Vec::new();
         match event {
-            Event::QueueRedraw => self.redraw = self.redraw.queue_redraw(),
+            Event::QueueRedraw => {
+                self.queued_while_rendering |= self.target.is_some();
+                self.redraw = self.redraw.queue_redraw();
+            }
             Event::Redraw { now } => self.start_redraw(now, &mut effects),
             Event::Rendered {
                 now,
@@ -316,6 +324,7 @@ impl FramePacer {
             return;
         };
         self.unfinished_animations_remain = animations_remain;
+        let queued_again = std::mem::take(&mut self.queued_while_rendering);
 
         match outcome {
             RenderOutcome::Submitted => {
@@ -327,7 +336,7 @@ impl FramePacer {
                     effects.push(Effect::CancelTimer(Timer::EstimatedVBlank));
                 }
                 self.redraw = RedrawState::WaitingForVBlank {
-                    redraw_needed: false,
+                    redraw_needed: queued_again,
                 };
                 // The frame was queued, so the current client buffers were
                 // latched. Frame callbacks can go out now: a new commit will
@@ -355,13 +364,18 @@ impl FramePacer {
                         at: now.saturating_add(delay),
                     });
                 }
-                self.redraw = RedrawState::WaitingForEstimatedVBlank;
+                self.redraw = if queued_again {
+                    RedrawState::WaitingForEstimatedVBlankAndQueued
+                } else {
+                    RedrawState::WaitingForEstimatedVBlank
+                };
             }
             RenderOutcome::Skipped => {
-                self.redraw = if timer_running {
-                    RedrawState::WaitingForEstimatedVBlank
-                } else {
-                    RedrawState::Idle
+                self.redraw = match (timer_running, queued_again) {
+                    (true, false) => RedrawState::WaitingForEstimatedVBlank,
+                    (true, true) => RedrawState::WaitingForEstimatedVBlankAndQueued,
+                    (false, false) => RedrawState::Idle,
+                    (false, true) => RedrawState::Queued,
                 };
             }
         }

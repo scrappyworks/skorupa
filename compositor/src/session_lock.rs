@@ -39,6 +39,8 @@ pub(crate) struct SessionLock {
     // Installed only after both the identifier and the private socket validate.
     session: Option<SessionId>,
     pending_ui: Option<(u32, Duration)>,
+    // Who the reducer last routed input to. Nobody until it says otherwise.
+    input: InputMode,
 }
 
 impl SessionLock {
@@ -51,6 +53,7 @@ impl SessionLock {
                 authd: None,
                 session: None,
                 pending_ui: None,
+                input: InputMode::Nobody,
             },
             effects,
         )
@@ -80,6 +83,12 @@ impl SessionLock {
 
     pub(crate) const fn phase(&self) -> lock::Phase {
         self.reducer.phase()
+    }
+
+    /// REQ-TRUST-017: the prompt shows only while it holds the input of an
+    /// acknowledged lock.
+    pub(crate) fn lock_ui_has_input(&self) -> bool {
+        self.input == InputMode::LockUi && self.phase() == lock::Phase::Locked
     }
 
     pub(crate) const fn needs_cover_frame(&self) -> bool {
@@ -197,7 +206,9 @@ impl State {
             let now = session.now.monotonic;
             match effect {
                 Effect::RouteInput(mode) => {
+                    session.input = mode;
                     self.set_session_visible(mode == InputMode::Session, now);
+                    self.queue_redraw();
                 }
                 Effect::ShowFallback => self.set_session_visible(false, now),
                 Effect::ScheduleFrame => {
@@ -206,7 +217,8 @@ impl State {
                     }
                     self.queue_redraw();
                 }
-                Effect::Unlock { .. } => self.queue_redraw(),
+                // REQ-TRUST-017: a prompt that waited for the acknowledgement appears.
+                Effect::Unlock { .. } | Effect::LockAcknowledged { .. } => self.queue_redraw(),
                 Effect::StartUi { ui, delay } => {
                     session.pending_ui = Some((ui, session.now.monotonic.saturating_add(delay)));
                 }
@@ -223,7 +235,6 @@ impl State {
                 // selection owner of that work clears it here.
                 Effect::RevokeAllGrants
                 | Effect::ClearSelections
-                | Effect::LockAcknowledged { .. }
                 | Effect::OfferSleepHold(_)
                 | Effect::ReleaseSleepInhibitor { .. } => {}
             }
