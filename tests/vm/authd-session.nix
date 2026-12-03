@@ -8,6 +8,9 @@ let
   credential = pkgs.writeShellScriptBin "skorupa-vm-credential" ''
     exec ${pkgs.python3}/bin/python ${./authd-credential.py} ${control} "$@"
   '';
+  canaryScan = pkgs.writeShellScriptBin "skorupa-vm-canary-scan" ''
+    exec ${pkgs.python3}/bin/python ${./canary-scan.py}
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "skorupa-authd-session";
@@ -24,7 +27,7 @@ pkgs.testers.runNixOSTest {
     };
     hardware.graphics.enable = true;
     systemd.tmpfiles.rules = [ "d ${control} 0700 alice users -" ];
-    environment.systemPackages = [ credential ];
+    environment.systemPackages = [ credential canaryScan ];
     virtualisation = {
       cores = 2;
       memorySize = 2048;
@@ -103,5 +106,16 @@ pkgs.testers.runNixOSTest {
         machine.succeed("skorupa-vm-credential send correct 7")
         machine.wait_for_file(f"{control}/verdict-7-granted")
         machine.wait_for_file(f"{control}/phase-6-unlocked")
+
+    with subtest("the password appears in no log, argument, environment or file"):
+        # The scan must see a planted copy, or a clean result proves nothing.
+        # An assignment prefix puts it in the environment only, never in argv.
+        machine.succeed('(PLANTED="$(cat /run/skorupa-vm-password)" sleep 60 >/dev/null 2>&1 &)')
+        machine.wait_until_succeeds("pgrep -x sleep")
+        status, report = machine.execute("skorupa-vm-canary-scan")
+        assert status == 1 and "/environ" in report, "the scan missed the planted copy"
+        machine.succeed("pkill -x sleep")
+        machine.wait_until_fails("pgrep -x sleep")
+        machine.succeed("skorupa-vm-canary-scan")
   '';
 }
