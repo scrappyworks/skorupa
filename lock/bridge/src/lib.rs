@@ -7,6 +7,7 @@
 //! is reported over only once it is held again (REQ-LOCK-018, REQ-LOCK-024,
 //! REQ-LOCK-026).
 
+pub mod channel;
 pub mod logind;
 
 use skorupa_protocol::bridge::{HoldToken, Order, Report};
