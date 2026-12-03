@@ -802,6 +802,9 @@ impl CompositorHandler for State {
         if self.commit_trusted(surface) {
             return;
         }
+        if self.in_visible_trusted_tree(surface) {
+            self.queue_redraw();
+        }
         if let Some(index) = self
             .windows
             .iter()

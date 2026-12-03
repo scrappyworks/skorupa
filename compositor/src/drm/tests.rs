@@ -31,6 +31,7 @@ impl Fence for TestFence {
 fn prepared(content: Content) -> PreparedFrame {
     PreparedFrame {
         content,
+        prompt: false,
         rendered: frame::RenderedFrame {
             damaged: true,
             ..frame::RenderedFrame::default()
@@ -38,6 +39,17 @@ fn prepared(content: Content) -> PreparedFrame {
         fence: None,
         deadline: Duration::from_secs(1),
     }
+}
+
+#[test]
+fn req_trust_017_a_cached_prompt_frame_does_not_stand_for_a_bare_cover() {
+    let frame = PreparedFrame {
+        prompt: true,
+        ..prepared(Content::Protected)
+    };
+    assert!(frame.fits(true));
+    assert!(!frame.fits(false));
+    assert!(prepared(Content::Protected).fits(false));
 }
 
 #[test]

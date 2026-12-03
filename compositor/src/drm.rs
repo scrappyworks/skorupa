@@ -65,12 +65,20 @@ struct DrmFrames {
 
 struct PreparedFrame {
     content: Content,
+    // Whether the frame carries a trusted prompt. A cached frame is reused
+    // only for a scene that agrees (REQ-TRUST-017).
+    prompt: bool,
     rendered: frame::RenderedFrame,
     fence: Option<SyncPoint>,
     deadline: Duration,
 }
 
 impl PreparedFrame {
+    /// Whether this cached frame may stand for a scene with or without a prompt.
+    fn fits(&self, prompt: bool) -> bool {
+        self.prompt == prompt
+    }
+
     fn ready(&self) -> bool {
         self.fence.as_ref().is_none_or(SyncPoint::is_reached)
     }
@@ -415,6 +423,15 @@ impl Drm {
         force_full_redraw: bool,
         now: Duration,
     ) -> Result<PreparedState, Box<dyn Error>> {
+        let prompt = scene.trusted.is_some();
+        if self
+            .frames
+            .prepared
+            .as_ref()
+            .is_some_and(|p| !p.fits(prompt))
+        {
+            self.frames.prepared = None;
+        }
         if let Some(state) = self.frames.poll_prepared(content, now, || {
             operational_warning!("drm_fence_timed_out", "DRM render fence timed out");
             self.surface.reset_buffers();
@@ -461,6 +478,7 @@ impl Drm {
         let ready = fence.is_none();
         self.frames.prepared = Some(PreparedFrame {
             content,
+            prompt,
             rendered: frame::RenderedFrame::new(
                 output,
                 scene.windows,

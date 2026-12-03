@@ -2564,6 +2564,7 @@ fn req_trust_017_trusted_surface_is_drawn_above_the_acknowledged_cover() {
     assert_eq!(fixture.compositor.session_phase(), Some(Phase::Locked));
     // The acknowledged cover is bare until the prompt holds the input.
     assert_eq!(fixture.color(), 0xff00_0000);
+    assert_eq!(ui.data.frames, []);
 
     let token = fixture.compositor.sleep_hold_token().unwrap();
     assert!(
@@ -2576,4 +2577,69 @@ fn req_trust_017_trusted_surface_is_drawn_above_the_acknowledged_cover() {
     fixture.sync(&mut ui);
     assert_eq!(fixture.color(), BLUE);
     assert_eq!(fixture.pixel(WIDTH - 1, HEIGHT - 1), 0xff00_0000);
+    assert_ne!(ui.data.frames, []);
+}
+
+#[test]
+fn req_trust_017_an_independent_subsurface_commit_redraws_the_visible_prompt() {
+    let mut fixture = Fixture::new(config());
+    let mut ui = fixture.connect_trusted();
+    let prompt = ui.create_window();
+    fixture.sync(&mut ui);
+    let buffer = ui.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, BLUE);
+    let (child, role) = ui.create_subsurface(&prompt.surface);
+    role.set_desync();
+    let yellow = ui.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, YELLOW);
+    child.attach(Some(&yellow), 0, 0);
+    child.damage_buffer(0, 0, i32::MAX, i32::MAX);
+    child.commit();
+    ui.commit(&prompt, Some(&buffer));
+    fixture.sync(&mut ui);
+    let mut broker = enable_lock(&mut fixture);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    let token = fixture.compositor.sleep_hold_token().unwrap();
+    let now = lock_clocks(fixture.now);
+    assert!(fixture.compositor.end_sleep_hold(now, token));
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), YELLOW);
+
+    // Only the child commits; nothing else asks for a frame.
+    let green = ui.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, GREEN);
+    child.attach(Some(&green), 0, 0);
+    child.damage_buffer(0, 0, i32::MAX, i32::MAX);
+    child.commit();
+    fixture.exchange(&mut ui);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    assert_eq!(fixture.color(), GREEN);
+}
+
+#[test]
+fn req_trust_017_a_visible_prompt_is_paced_at_the_refresh_rate() {
+    let mut fixture = Fixture::new(config());
+    let mut ui = fixture.connect_trusted();
+    let prompt = ui.create_window();
+    fixture.sync(&mut ui);
+    let buffer = ui.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, BLUE);
+    ui.commit(&prompt, Some(&buffer));
+    fixture.sync(&mut ui);
+    let mut broker = enable_lock(&mut fixture);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    let token = fixture.compositor.sleep_hold_token().unwrap();
+    let now = lock_clocks(fixture.now);
+    assert!(fixture.compositor.end_sleep_hold(now, token));
+    let _challenge = open_attempt(&mut fixture, &mut broker);
+    fixture.advance_to(fixture.now + 2 * HZ_60);
+    ui.data.frames.clear();
+
+    // Each commit asks for a callback; at 60 Hz four fit well inside the
+    // one-second fallback.
+    for _ in 0..4 {
+        let next = ui.buffer(WIDTH / 2, HEIGHT / 2, Format::Xrgb8888, GREEN);
+        ui.commit(&prompt, Some(&next));
+        fixture.exchange(&mut ui);
+        fixture.advance_to(fixture.now + HZ_60);
+        ui.read();
+    }
+    assert!(ui.data.frames.len() >= 3, "{:?}", ui.data.frames);
 }

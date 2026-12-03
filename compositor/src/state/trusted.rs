@@ -7,6 +7,7 @@
 use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::wayland::compositor::get_parent;
 use smithay::wayland::shell::xdg::ToplevelSurface;
 
 use crate::session_lock::SessionLock;
@@ -88,6 +89,29 @@ impl State {
             .as_ref()
             .filter(|ui| ui.mapped && locked && !self.session_visible)
             .map(|ui| ui.toplevel.clone())
+    }
+
+    /// The renderer's root surface, drawn or not.
+    pub(crate) fn trusted_surface(&self) -> Option<WlSurface> {
+        self.trusted_ui
+            .as_ref()
+            .map(|ui| ui.toplevel.wl_surface().clone())
+    }
+
+    /// Whether `surface` belongs to the tree that is drawn above the cover now.
+    pub(super) fn in_visible_trusted_tree(&self, surface: &WlSurface) -> bool {
+        const MAX_DEPTH: usize = 64;
+        let Some(top) = self.trusted_toplevel() else {
+            return false;
+        };
+        let mut root = surface.clone();
+        for _ in 0..MAX_DEPTH {
+            match get_parent(&root) {
+                Some(parent) => root = parent,
+                None => break,
+            }
+        }
+        &root == top.wl_surface()
     }
 
     /// Frees the slot when the role's toplevel is destroyed.

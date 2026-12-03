@@ -500,6 +500,7 @@ impl State {
         let protected = content == Content::Protected;
         let force_full_redraw = protected && self.needs_cover_frame();
         let trusted = self.trusted_toplevel();
+        let prepared_with_prompt = trusted.is_some();
         if let Backend::Drm(backend) = &mut self.backend {
             if !backend.ready_to_render(content) {
                 return (RenderOutcome::Skipped, false);
@@ -537,6 +538,15 @@ impl State {
             if let Backend::Drm(backend) = &mut self.backend {
                 backend.discard_prepared();
             }
+            return (RenderOutcome::Failed, true);
+        }
+        // The sample can show a resume: a prompt frame must not carry the
+        // acknowledgement of the fresh lock (REQ-TRUST-017).
+        if prepared_with_prompt
+            && self.trusted_toplevel().is_none()
+            && let Backend::Drm(backend) = &mut self.backend
+        {
+            backend.discard_prepared();
             return (RenderOutcome::Failed, true);
         }
         if protected && self.timers.cover.deadline.is_some_and(|at| now >= at) {
@@ -710,8 +720,16 @@ impl State {
     /// Records which surfaces this frame shows, and tells them that they are
     /// on the output.
     pub(super) fn update_primary_scanout_output(&self, states: &RenderElementStates) {
-        for window in &self.windows {
-            with_surfaces_surface_tree(window.toplevel.wl_surface(), |surface, data| {
+        // The trusted prompt is tracked like a window so that it is paced at
+        // the refresh rate while it is drawn.
+        let mut roots: Vec<WlSurface> = self
+            .windows
+            .iter()
+            .map(|w| w.toplevel.wl_surface().clone())
+            .collect();
+        roots.extend(self.trusted_surface());
+        for root in &roots {
+            with_surfaces_surface_tree(root, |surface, data| {
                 // Fully occluded elements still belong to the output. Use the
                 // submitted frame, even if clients changed state during a fence wait.
                 if states.element_render_state(surface).is_some() {
@@ -734,39 +752,42 @@ impl State {
     /// A submitted frame wakes visible surfaces once per refresh cycle. The
     /// fallback timer wakes other mapped surfaces at most about once a second.
     fn send_frame_callbacks(&mut self, now: Duration, sequence: Option<u32>) {
-        if !self.session_visible() {
+        // Ordinary clients are fenced while the session is hidden. The trusted
+        // renderer is paced like a window exactly while it is drawn.
+        let mut roots: Vec<WlSurface> = Vec::new();
+        if self.session_visible() {
+            roots.extend(self.windows.iter().map(|w| w.toplevel.wl_surface().clone()));
+        }
+        roots.extend(self.trusted_toplevel().map(|top| top.wl_surface().clone()));
+        if roots.is_empty() {
             return;
         }
         // wl_callback.done carries milliseconds in an unsigned 32-bit field.
         #[allow(clippy::cast_possible_truncation)]
         let millis = now.as_millis() as u32;
         let mut waiting = false;
-        for window in &self.windows {
-            subsurface_tree::visit(
-                window.toplevel.wl_surface(),
-                (0.0, 0.0).into(),
-                &mut |surface, states, _| {
-                    let last = states.data_map.get_or_insert(LastFrameCallback::default);
-                    let visible = sequence.is_some()
-                        && surface_primary_scanout_output(surface, states).as_ref()
-                            == Some(&self.output)
-                        && last.sequence.replace(sequence) != sequence;
-                    let overdue = last
-                        .time
-                        .get()
-                        .is_none_or(|time| now.saturating_sub(time) > FRAME_CALLBACK_THROTTLE);
-                    let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-                    let callbacks = &mut attributes.current().frame_callbacks;
-                    if visible || overdue {
-                        last.time.set(Some(now));
-                        for callback in callbacks.drain(..) {
-                            callback.done(millis);
-                        }
-                    } else {
-                        waiting |= !callbacks.is_empty();
+        for root in &roots {
+            subsurface_tree::visit(root, (0.0, 0.0).into(), &mut |surface, states, _| {
+                let last = states.data_map.get_or_insert(LastFrameCallback::default);
+                let visible = sequence.is_some()
+                    && surface_primary_scanout_output(surface, states).as_ref()
+                        == Some(&self.output)
+                    && last.sequence.replace(sequence) != sequence;
+                let overdue = last
+                    .time
+                    .get()
+                    .is_none_or(|time| now.saturating_sub(time) > FRAME_CALLBACK_THROTTLE);
+                let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                let callbacks = &mut attributes.current().frame_callbacks;
+                if visible || overdue {
+                    last.time.set(Some(now));
+                    for callback in callbacks.drain(..) {
+                        callback.done(millis);
                     }
-                },
-            );
+                } else {
+                    waiting |= !callbacks.is_empty();
+                }
+            });
         }
         if waiting && self.timers.fallback.is_none() {
             self.timers.fallback = Some(now.saturating_add(FRAME_CALLBACK_FALLBACK));
